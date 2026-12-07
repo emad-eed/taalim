@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>الألعاب — تعلّيم</title>
+<style>
+:root{--blue:#0051FA;--ink:#0F172A;--soft:#64748B;--ok:#12B76A;--jam:#F04438;--bg:#F5F7FB}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);font-family:"Tajawal",system-ui,sans-serif;color:var(--ink)}
+.wrap{max-width:430px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}
+.top{background:linear-gradient(135deg,#0051FA,#2E7BFF);color:#fff;padding:14px 16px 16px;border-radius:0 0 22px 22px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.ttl{font-size:19px;font-weight:800}.sub{font-size:12.5px;opacity:.85;margin-top:2px}
+.back{background:rgba(255,255,255,.2);color:#fff;border:0;border-radius:10px;padding:6px 10px;font:inherit;font-size:13px}
+.jams{display:flex;gap:5px;font-size:17px}
+.bar{height:7px;background:rgba(255,255,255,.28);border-radius:99px;margin-top:12px;overflow:hidden}
+.bar>i{display:block;height:100%;width:0;background:#fff;border-radius:99px;transition:width .35s}
+.body{padding:14px 16px 24px;display:flex;flex-direction:column;gap:10px}
+.tabs{display:flex;gap:8px}
+.tab{flex:1;padding:10px 6px;border-radius:12px;border:1.5px solid #DCE3EE;background:#fff;font:inherit;font-weight:700;font-size:13.5px;color:var(--soft)}
+.tab.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.gcard{background:#fff;border:1px solid #E6EAF2;border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:8px;box-shadow:0 6px 16px rgba(16,24,40,.05)}
+.gh{display:flex;gap:10px;align-items:center}.em{font-size:28px}.gt{font-weight:800;font-size:16px}.gs{font-size:12.5px;color:var(--soft)}
+.lv{display:flex;align-items:center;justify-content:space-between;padding:11px 12px;border-radius:12px;background:#F5F7FB;border:0;font:inherit;font-size:14px;width:100%;color:var(--ink)}
+.lv[disabled]{opacity:.5}.lv b{font-weight:700}.st{display:flex;align-items:center}
+.stage{flex:1;display:flex;flex-direction:column;justify-content:center;gap:14px}
+.belt{background:#fff;border-radius:18px;padding:20px 16px;box-shadow:0 10px 26px rgba(16,24,40,.08);border:1px solid #E6EAF2;text-align:center;min-height:120px;display:flex;align-items:center;justify-content:center}
+.expr{font-size:30px;font-weight:800;line-height:1.4}
+.hint{text-align:center;color:var(--soft);font-size:13.5px;min-height:38px;padding:0 6px}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.tile{background:#fff;border:1.5px solid #DCE3EE;border-radius:14px;padding:14px 6px;font:inherit;font-size:17px;font-weight:700;color:var(--ink);box-shadow:0 4px 12px rgba(16,24,40,.06)}
+.tile.good{border-color:var(--ok);background:#ECFDF3;color:#05603A}.tile.bad{border-color:var(--jam);background:#FEF3F2;color:#912018}
+.done{position:fixed;inset:0;background:rgba(15,23,42,.55);display:none;align-items:center;justify-content:center;padding:20px}.done.on{display:flex}
+.card{background:#fff;border-radius:20px;padding:22px 18px;text-align:center;width:100%;max-width:330px}
+.stars{font-size:34px;letter-spacing:6px;margin:6px 0 2px;color:#F79009}.card h3{margin:6px 0 4px;font-size:20px}
+.card p{margin:0 0 14px;color:var(--soft);font-size:13.5px;line-height:1.6}
+.btn{display:block;width:100%;padding:13px;border-radius:12px;border:0;font:inherit;font-weight:800;font-size:15px;background:var(--blue);color:#fff;margin-top:8px}
+.btn.alt{background:#EEF2F8;color:var(--ink)}
+.lock{font-size:12.5px;color:var(--soft)}.si{width:16px;height:16px;margin:0 1px;vertical-align:middle;filter:brightness(0) invert(75%) sepia(90%) saturate(900%) hue-rotate(2deg)}.si.off{filter:brightness(0) opacity(.2)}.stars .si{width:38px;height:38px;margin:0 3px}.ic{width:30px;height:30px;filter:brightness(0) invert(24%) sepia(98%) saturate(4500%) hue-rotate(215deg)}.hi{width:22px;height:19px}.hero2{width:26px}.lkic{width:16px;height:16px;filter:brightness(0) opacity(.55)}.lkic2{width:34px;height:34px;filter:brightness(0) opacity(.5)}.missl{font-size:13px;font-weight:800;color:var(--soft)}.miss{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}.miss li{background:#FEF3F2;border:1px solid #FECDCA;color:#912018;border-radius:12px;padding:10px 12px;font-weight:800;font-size:14.5px}.btn.dis{background:#EEF2F8;color:#94A3B8;box-shadow:none}
+</style></head><body><div class="wrap">
+<div class="top"><div class="row"><div><div class="ttl" id="ttl">الألعاب</div><div class="sub" id="sub">اختار لعبة</div></div>
+<div id="topr"></div></div><div class="bar" id="barw" style="display:none"><i id="prog"></i></div></div>
+<div class="body" id="body"></div></div>
+<div class="done" id="done"><div class="card"><div class="stars" id="stars"></div><h3 id="dt"></h3><p id="dp"></p>
+<button class="btn" id="next">المستوى اللي بعده</button><button class="btn alt" id="again">العب تاني</button><div class="lock" id="lock"></div></div></div>
+<script src="games/gate.js"></script>
+<script>
+(()=>{
+const $=id=>document.getElementById(id);
+const P=new URLSearchParams(location.search);
+const child=P.get("child")||"guest";
+const SK="taalim:game:stars:"+child;
+const stars=()=>{try{return JSON.parse(localStorage.getItem(SK)||"{}")}catch(e){return{}}};
+const setStars=(k,n)=>{const s=stars();if(!s[k]||s[k]<n){s[k]=n;try{localStorage.setItem(SK,JSON.stringify(s))}catch(e){}}};
+const key=(p,l)=>p.id+":"+l;
+const TR={curriculum:"ألعاب المنهج",brain:"ألعاب ذكاء",fun:"ترفيه"};
+let packs=[],tab=P.get("track")||"curriculum",cur=null,st=null;
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+const em=k=>k==="@car"?'<img class="hero2" src="games/race/img/car_red_1.png" alt="">':'<img class="ic" src="games/race/img/ic_'+(k==="brain"?"trophy":"medal1")+'.png" alt="">';
+const starsTxt=n=>[0,1,2].map(i=>'<img class="si'+(i<n?'':' off')+'" src="games/race/img/ic_star.png" alt="">').join("");
+const FUN=[{id:"race",emoji:"@car",title:"سباق الحارات",subject:"سرعة",grade:"وقت الراحة",href:"race.html"}];
+async function boot(){
+  try{packs=(await (await fetch("games/packs.json",{cache:"no-store"})).json()).packs}catch(e){packs=[]}
+  hub();
+}
+function hub(){
+  cur=null;$("ttl").textContent="الألعاب";$("sub").textContent="اختار لعبة";$("barw").style.display="none";$("topr").innerHTML="";
+  const b=$("body");b.innerHTML="";
+  const tabs=document.createElement("div");tabs.className="tabs";
+  Object.keys(TR).forEach(k=>{const t=document.createElement("button");t.className="tab"+(tab===k?" on":"");t.textContent=TR[k];t.onclick=()=>{tab=k;hub()};tabs.appendChild(t)});
+  b.appendChild(tabs);
+  const GATE=(window.TG?window.TG.check(child):{ok:true,missing:[],done:[]});
+  const locked=!GATE.ok;
+  if(locked&&window.TG)window.TG.overlay(child);
+  const S=stars();
+  if(tab==="fun"){
+    FUN.forEach(g=>{const c=document.createElement("div");c.className="gcard";c.innerHTML='<div class="gh"><div class="em">'+em(g.emoji)+'</div><div><div class="gt">'+g.title+'</div><div class="gs">'+g.subject+' · '+g.grade+'</div></div></div>';
+      const a=document.createElement("button");a.className="btn"+(locked?" dis":"");a.textContent=locked?"مقفول":"العب";if(!locked)a.onclick=()=>location.href=g.href+(child!=="guest"?"?child="+child:"");c.appendChild(a);b.appendChild(c)});return;
+  }
+  if(tab==="curriculum"){
+    const c=document.createElement("div");c.className="gcard";
+    c.innerHTML='<div class="gh"><div class="em"><img class="ic" src="games/race/img/ic_gear.png" alt=""></div><div><div class="gt">مصنع الجذور</div><div class="gs">رياضيات · الثاني الإعدادي</div></div></div><button class="lv"><b>المستوى 1</b><span class="st">'+starsTxt((S["1"]||0))+'</span></button>';
+    c.querySelector(".lv").onclick=()=>location.href="game.html"+(child!=="guest"?"?child="+child:"");b.appendChild(c);
+  }
+  packs.filter(p=>p.track===tab).forEach(p=>{
+    const c=document.createElement("div");c.className="gcard";
+    c.innerHTML='<div class="gh"><div class="em">'+em(p.track)+'</div><div><div class="gt">'+p.title+'</div><div class="gs">'+p.subject+' · '+p.grade+'</div></div></div>';
+    p.levels.forEach((lv,i)=>{
+      const n=i+1,open=!locked&&(n===1||(S[key(p,n-1)]||0)>0);
+      const l=document.createElement("button");l.className="lv";l.disabled=!open;
+      l.innerHTML='<b>المستوى '+n+' · '+lv.title+'</b><span class="st">'+(open?starsTxt(S[key(p,n)]||0):'<img class="lkic" src="games/race/img/ic_locked.png" alt="">')+'</span>';
+      if(open)l.onclick=()=>start(p,n);c.appendChild(l)});
+    b.appendChild(c)});
+}
+function start(p,n){
+  cur={p,n,lv:p.levels[n-1]};st={i:0,jams:0,cleared:0,locked:false};
+  $("ttl").textContent=p.title;$("sub").textContent=p.subject+" · "+p.grade+" · المستوى "+n;
+  $("topr").innerHTML='<div style="display:flex;gap:10px;align-items:center"><div class="jams" id="jams"></div><button class="back" id="bk">رجوع</button></div>';$("bk").onclick=hub;$("barw").style.display="";
+  $("body").innerHTML='<div class="stage"><div class="belt"><div class="expr" id="expr"></div></div><div class="hint" id="hint"></div><div class="tiles" id="tiles"></div></div>';
+  draw();
+}
+function draw(){
+  const it=cur.lv.items[st.i],d=it.dir||cur.lv.dir||cur.p.dir||"rtl";
+  const e=$("expr");e.textContent=it.q;e.style.direction=d;
+  $("jams").innerHTML=Array.from({length:3},(_,k)=>'<img class="hi" src="games/race/img/'+(k<3-st.jams?"heart_full":"heart_empty")+'.png" alt="">').join("");
+  $("prog").style.width=Math.round(st.cleared/cur.lv.items.length*100)+"%";
+  $("hint").textContent=it.p||cur.lv.prompt;
+  const box=$("tiles");box.innerHTML="";
+  shuffle(it.opts.slice()).forEach(o=>{const b=document.createElement("button");b.className="tile";b.textContent=o;b.onclick=()=>pick(b,o,it);box.appendChild(b)});
+}
+function pick(el,o,it){
+  if(st.locked)return;st.locked=true;const ok=o===it.a;el.classList.add(ok?"good":"bad");
+  if(ok){st.cleared++;$("hint").textContent="تمام. "+it.note}
+  else{st.jams++;$("hint").textContent="قربت. "+it.note;[...$("tiles").children].forEach(b=>{if(b.textContent===it.a)b.classList.add("good")})}
+  setTimeout(()=>{st.locked=false;if(st.jams>=3)return fin(false);if(st.cleared>=cur.lv.items.length)return fin(true);st.i=(st.i+1)%cur.lv.items.length;draw()},ok?850:1500);
+}
+function fin(won){if(child!=="guest"){try{var _k="taalim:act:"+child,_a=JSON.parse(localStorage.getItem(_k)||"{}"),_d=new Date(),_t=_d.getFullYear()+"-"+String(_d.getMonth()+1).padStart(2,"0")+"-"+String(_d.getDate()).padStart(2,"0");_a[_t]=_a[_t]||{};_a[_t].game=(_a[_t].game||0)+1;localStorage.setItem(_k,JSON.stringify(_a))}catch(e){}}
+  const n=won?(st.jams===0?3:st.jams===1?2:1):0;
+  if(won)setStars(key(cur.p,cur.n),n);
+  const more=cur.n<cur.p.levels.length;
+  $("stars").innerHTML=starsTxt(n);
+  $("dt").textContent=won?"خلصت المستوى":"قلوبك خلصت";
+  $("dp").textContent=won?"خلصت "+cur.lv.items.length+" أسئلة، وقفاتك: "+st.jams+"، ونجومك اتحفظت.":"قلوبك خلصت. جرّب تاني، انت قريب.";
+  $("next").style.display=won&&more?"block":"none";
+  $("again").textContent=won?"العب تاني":"جرّب تاني";
+  $("lock").textContent=won?(more?"المستوى اللي بعده فتح":"خلصت كل المستويات"):"المستوى اللي بعده لسه مقفول";
+  $("done").classList.add("on");
+  $("next").onclick=()=>{$("done").classList.remove("on");start(cur.p,cur.n+1)};
+  $("again").onclick=()=>{$("done").classList.remove("on");start(cur.p,cur.n)};
+}
+$("topr").onclick=null;
+window.addEventListener("popstate",hub);
+boot();
+})();
+</script></body></html>

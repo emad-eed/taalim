@@ -1,0 +1,68 @@
+{
+  "name": "taalim-ai",
+  "main": "ai-proxy.js",
+  "compatibility_date": "2024-09-23",
+  "vars": {
+    "AI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "AI_MODEL": "gemini-3.5-flash-lite"
+  },
+  "d1_databases": [
+    {
+      "binding": "TAALIM_DB",
+      "database_id": "f77032a3-1963-4c8a-a378-34da9793e0b4"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "TAALIM_KV",
+      "id": "42d4c98649d741eb93332ded00ededa7"
+    }
+  ],
+  "unsafe": {
+    "bindings": [
+      {
+        "name": "AI",
+        "type": "ai"
+      },
+      {
+        "name": "RL_ADMIN",
+        "type": "ratelimit",
+        "namespace_id": "1004",
+        "simple": {
+          "limit": 6,
+          "period": 60
+        }
+      },
+      {
+        "name": "RL_AI",
+        "type": "ratelimit",
+        "namespace_id": "1003",
+        "simple": {
+          "limit": 25,
+          "period": 60
+        }
+      },
+      {
+        "name": "RL_LOGIN",
+        "type": "ratelimit",
+        "namespace_id": "1002",
+        "simple": {
+          "limit": 12,
+          "period": 60
+        }
+      },
+      {
+        "name": "RL_SIGNUP",
+        "type": "ratelimit",
+        "namespace_id": "1001",
+        "simple": {
+          "limit": 5,
+          "period": 60
+        }
+      }
+    ]
+  }
+  ,"triggers": {
+    "crons": ["0 3 * * *"]
+  }
+}

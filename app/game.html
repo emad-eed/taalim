@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>مصنع الجذور — تعلّيم</title>
+<style>
+  .hi{width:22px;height:19px}.si{width:38px;height:38px;margin:0 3px;filter:brightness(0) invert(75%) sepia(90%) saturate(900%) hue-rotate(2deg)}.si.off{filter:brightness(0) opacity(.2)}
+  :root{--blue:#0051FA;--ink:#0F172A;--soft:#64748B;--ok:#12B76A;--jam:#F04438;--bg:#F5F7FB}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:var(--bg);font-family:"Tajawal",system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink)}
+  .wrap{max-width:430px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}
+  .top{background:linear-gradient(135deg,#0051FA,#2E7BFF);color:#fff;padding:14px 16px 16px;border-radius:0 0 22px 22px}
+  .top .row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .ttl{font-size:19px;font-weight:800}
+  .sub{font-size:12.5px;opacity:.85;margin-top:2px}
+  .jams{display:flex;gap:5px;font-size:17px}
+  .bar{height:7px;background:rgba(255,255,255,.28);border-radius:99px;margin-top:12px;overflow:hidden}
+  .bar > i{display:block;height:100%;width:0;background:#fff;border-radius:99px;transition:width .35s}
+  .stage{flex:1;display:flex;flex-direction:column;justify-content:center;padding:18px 16px 8px;gap:14px}
+  .belt{position:relative;background:#fff;border-radius:18px;padding:20px 16px;box-shadow:0 10px 26px rgba(16,24,40,.08);border:1px solid #E6EAF2;text-align:center;min-height:126px;display:flex;align-items:center;justify-content:center}
+  .belt:before,.belt:after{content:"";position:absolute;left:0;right:0;height:6px;background:repeating-linear-gradient(90deg,#DCE3EE 0 10px,#EEF2F8 10px 20px)}
+  .belt:before{top:0;border-radius:18px 18px 0 0}
+  .belt:after{bottom:0;border-radius:0 0 18px 18px}
+  .expr{font-size:34px;font-weight:800;letter-spacing:.5px;direction:ltr;font-family:"Segoe UI",system-ui,sans-serif}
+  .expr small{font-size:20px;color:var(--soft)}
+  .hint{text-align:center;color:var(--soft);font-size:13.5px;min-height:20px}
+  .tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;padding:0 4px}
+  .tile{background:#fff;border:1.5px solid #DCE3EE;border-radius:14px;padding:14px 6px;font-size:17px;font-weight:700;text-align:center;direction:ltr;font-family:"Segoe UI",system-ui,sans-serif;box-shadow:0 4px 12px rgba(16,24,40,.06);transition:transform .12s,border-color .12s}
+  .tile:active{transform:scale(.96)}
+  .tile.good{border-color:var(--ok);background:#ECFDF3;color:#05603A}
+  .tile.bad{border-color:var(--jam);background:#FEF3F2;color:#912018}
+  .foot{padding:10px 16px 20px;color:var(--soft);font-size:12px;text-align:center}
+  .done{position:fixed;inset:0;background:rgba(15,23,42,.55);display:none;align-items:center;justify-content:center;padding:20px}
+  .done.on{display:flex}
+  .card{background:#fff;border-radius:20px;padding:22px 18px;text-align:center;width:100%;max-width:330px}
+  .stars{font-size:34px;letter-spacing:6px;margin:6px 0 2px}
+  .card h3{margin:6px 0 4px;font-size:20px}
+  .card p{margin:0 0 14px;color:var(--soft);font-size:13.5px;line-height:1.6}
+  .btn{display:block;width:100%;padding:13px;border-radius:12px;border:0;font:inherit;font-weight:800;font-size:15px;background:var(--blue);color:#fff}
+  .lock{margin-top:10px;font-size:12.5px;color:var(--soft)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="row">
+      <div>
+        <div class="ttl">مصنع الجذور</div>
+        <div class="sub">رياضيات · الثاني الإعدادي · المستوى 1</div>
+      </div>
+      <div class="jams" id="jams"></div>
+    </div>
+    <div class="bar"><i id="prog"></i></div>
+  </div>
+
+  <div class="stage">
+    <div class="belt"><div class="expr" id="expr">1/√3</div></div>
+    <div class="hint" id="hint">اختار المضروب اللي يخلي المقام عدد صحيح</div>
+    <div class="tiles" id="tiles"></div>
+  </div>
+
+  <div class="foot">كل مرة تخلّص تعبير صح، الماكينة بتختمه. عندك تلات قلوب، والغلطة بتاخد واحد.</div>
+</div>
+
+<div class="done" id="done">
+  <div class="card">
+    <div class="stars" id="stars"></div>
+    <h3 id="dt">خلصت المستوى</h3>
+    <p id="dp"></p>
+    <button class="btn" id="again">العب تاني</button>
+    <div class="lock" id="lock">المستوى اللي بعده فتح</div>
+  </div>
+</div>
+
+<script src="games/gate.js"></script>
+<script>
+(() => {
+  const LEVELS = {
+    1: {
+      items: [
+        { q: "1/√3", a: "× √3/√3", opts: ["× √3/√3", "× 3/3", "× √2/√2"], note: "نضرب البسط والمقام في √3." },
+        { q: "6/√2", a: "× √2/√2", opts: ["× 2/2", "× √2/√2", "× 6/6"], note: "المقام جذر تربيعي، نضرب في √2." },
+        { q: "5/√5", a: "× √5/√5", opts: ["× √5/√5", "× 5/5", "× √3/√3"], note: "√5 في √5 بيساوي 5، فيبقى المقام 5." },
+        { q: "1/(2−√3)", a: "× (2+√3)/(2+√3)", opts: ["× (2+√3)/(2+√3)", "× (2−√3)/(2−√3)", "× √3/√3"], note: "المرافق: نفس المقدار بإشارة وسط مختلفة." },
+        { q: "3/√7", a: "× √7/√7", opts: ["× √7/√7", "× 7/7", "× √3/√3"], note: "√7 في √7 بيساوي 7." },
+        { q: "2/(3+√2)", a: "× (3−√2)/(3−√2)", opts: ["× (3−√2)/(3−√2)", "× (3+√2)/(3+√2)", "× √2/√2"], note: "المرافق بيحوّل المقام لـ 9 − 2 = 7." },
+        { q: "10/(2√5)", a: "× √5/√5", opts: ["× √5/√5", "× 2/2", "× √10/√10"], note: "نضرب في √5، وبعدها نقسم 10 على 10." },
+        { q: "1/(√5−2)", a: "× (√5+2)/(√5+2)", opts: ["× (√5+2)/(√5+2)", "× (√5−2)/(√5−2)", "× 5/5"], note: "المرافق: 5 − 4 = 1 في المقام." }
+      ]
+    }
+  };
+
+  const params = new URLSearchParams(location.search);
+  const childId = params.get("child") || "guest";
+  const SK = "taalim:game:stars:" + childId;
+  if (window.TG && !TG.check(childId).ok) { TG.overlay(childId); return; }
+
+  const state = { level: 1, i: 0, jams: 0, locked: false, cleared: 0 };
+  const $ = (id) => document.getElementById(id);
+  const level = () => LEVELS[state.level];
+
+  function stars() {
+    try { return JSON.parse(localStorage.getItem(SK) || "{}"); } catch (e) { return {}; }
+  }
+  function setStars(lv, n) {
+    const s = stars();
+    if (!s[lv] || s[lv] < n) s[lv] = n;
+    try { localStorage.setItem(SK, JSON.stringify(s)); } catch (e) {}
+  }
+
+  function shuffle(a) {
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; }
+    return a;
+  }
+
+  function draw() {
+    const it = level().items[state.i];
+    $("expr").innerHTML = it.q.replace(/√(\d+)/g, "<small>√</small>$1");
+    $("jams").innerHTML = Array.from({ length: 3 }, (_, k) => '<img class="hi" src="games/race/img/' + (k < 3 - state.jams ? "heart_full" : "heart_empty") + '.png" alt="">').join("");
+    $("prog").style.width = Math.round((state.cleared / level().items.length) * 100) + "%";
+    $("hint").textContent = "اختار المضروب اللي يخلي المقام عدد صحيح";
+    const box = $("tiles");
+    box.innerHTML = "";
+    shuffle(it.opts.slice()).forEach((o) => {
+      const b = document.createElement("button");
+      b.className = "tile";
+      b.textContent = o;
+      b.onclick = () => pick(b, o, it);
+      box.appendChild(b);
+    });
+  }
+
+  function pick(el, choice, it) {
+    if (state.locked) return;
+    state.locked = true;
+    const ok = choice === it.a;
+    el.classList.add(ok ? "good" : "bad");
+    if (ok) {
+      state.cleared++;
+      $("hint").textContent = "تمام. " + it.note;
+    } else {
+      state.jams++;
+      $("hint").textContent = "قربت — " + it.note;
+      Array.from($("tiles").children).forEach((b) => { if (b.textContent === it.a) b.classList.add("good"); });
+    }
+    setTimeout(() => {
+      state.locked = false;
+      if (state.jams >= 3) return finish(false);
+      if (state.cleared >= level().items.length) return finish(true);
+      state.i = (state.i + 1) % level().items.length;
+      draw();
+    }, ok ? 850 : 1500);
+  }
+
+  function finish(won) {
+    if (childId !== "guest") {try{var _k="taalim:act:"+childId,_a=JSON.parse(localStorage.getItem(_k)||"{}"),_d=new Date(),_t=_d.getFullYear()+"-"+String(_d.getMonth()+1).padStart(2,"0")+"-"+String(_d.getDate()).padStart(2,"0");_a[_t]=_a[_t]||{};_a[_t].game=(_a[_t].game||0)+1;localStorage.setItem(_k,JSON.stringify(_a))}catch(e){}}
+    const n = won ? (state.jams === 0 ? 3 : state.jams === 1 ? 2 : 1) : 0;
+    if (won) setStars(state.level, n);
+    $("stars").innerHTML = [0,1,2].map(i => '<img class="si' + (i < n ? "" : " off") + '" src="games/race/img/ic_star.png" alt="">').join("");
+    $("dt").textContent = won ? "خلصت المستوى" : "قلوبك خلصت";
+    $("dp").textContent = won
+      ? "ختمت " + level().items.length + " تعبير، ونجومك اتحفظت."
+      : "قلوبك خلصت. جرّب تاني، انت قريب.";
+    $("again").textContent = won ? "العب تاني" : "جرّب تاني";
+    $("lock").textContent = won ? "المستوى اللي بعده فتح" : "المستوى اللي بعده لسه مقفول";
+    $("done").classList.add("on");
+    $("again").onclick = reset;
+  }
+
+  function reset() {
+    state.i = 0; state.jams = 0; state.cleared = 0; state.locked = false;
+    $("done").classList.remove("on");
+    draw();
+  }
+
+  draw();
+})();
+</script>
+</body>
+</html>

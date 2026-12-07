@@ -1,0 +1,19 @@
+TAALIM race game assets. All third-party assets are Kenney (www.kenney.nl), license CC0 1.0 (public domain),
+verified on each pack page ("CC0 licensed") and in the License.txt inside each zip. Attribution not required; credited anyway.
+
+- Racing Pack (https://kenney.nl/assets/racing-pack): cars, road tiles, grass, cones, barrels, oil, tires, trees, rocks, skidmarks -> games/race/img/*
+- Impact Sounds (https://kenney.nl/assets/impact-sounds): impactMetal_heavy_000 -> snd/crash.mp3
+- Digital Audio (https://kenney.nl/assets/digital-audio): pepSound1 -> near.mp3, highUp -> level.mp3, threeTone1 -> record.mp3
+- Game Icons (https://kenney.nl/assets/game-icons, CC0): White/1x pause, audioOn, audioOff, forward, locked, trophy, star, home, return, gear, medal1 -> img/ic_*.png
+- Platformer Art Deluxe (https://kenney.nl/assets/platformer-art-deluxe, CC0, license.txt in zip): Base pack/HUD hud_heartFull, hud_heartEmpty -> img/heart_full.png, heart_empty.png
+- Interface Sounds (https://kenney.nl/assets/interface-sounds): click_002 -> click.mp3, confirmation_001 -> start.mp3
+- Music Jingles (https://kenney.nl/assets/music-jingles): jingles_NES04 -> win.mp3, jingles_HIT03 -> over.mp3
+Converted from .ogg to mono 64 kbps .mp3 (iOS compatibility). Not from Kenney: engine hum and background loop are synthesized in code (WebAudio), coin/heart icons drawn in code.
+
+ROUND 2 additions (all verified "CC0 licensed" on the pack page and in the zip license file):
+- Racing Pack (again): Sand road + Sand ground tiles (road_sand17/18/19, land_sand12) -> img/t2_*.png (desert track); Dirt road tiles (road_dirt20/21/22) + grass (land_grass04) -> img/t3_*.png (country track); asphalt+grass -> img/t1_*.png; motorcycles (5 colours), small cars (car_*_small_2/4), cars car_{blue,green,yellow,black}_1 (garage), tents, -> img/*
+- Platformer Art Deluxe (https://kenney.nl/assets/platformer-art-deluxe): Base pack/Items/coinGold.png -> img/coin.png
+- Digital Audio (https://kenney.nl/assets/digital-audio): twoTone2 (trimmed to 0.4 s) -> snd/coin.mp3
+- Own-made (not Kenney): skid/tyre-squeal (filtered noise, WebAudio), multi-oscillator engine with gear shifts and road noise (WebAudio), spinning-coin animation (canvas scaling).
+
+Round 3 edits (own-made): desert road/sand tiles recoloured from Kenney Racing Pack (CC0) for contrast; tent_blue recoloured to beige; tyre-squeal sound synthesized in code (Kenney has no skid sample in Impact/Sci-Fi packs).

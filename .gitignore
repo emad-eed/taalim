@@ -1,0 +1,13 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.*
+*.pem
+*.key
+pages/
+pages-hi/
+books/
+books2/
+*.pdf
+.DS_Store

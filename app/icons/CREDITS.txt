@@ -1,0 +1,18 @@
+Icons used in the TAALIM app screens (home, subjects, lessons, badges, challenge, reports)
+come from OpenMoji — the open-source emoji set.
+
+  Source:  https://openmoji.org
+  License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+           https://creativecommons.org/licenses/by-sa/4.0/
+  Author:  OpenMoji project (HfG Schwäbisch Gmünd)
+
+How they are used here: the original OpenMoji SVG files are served unmodified from
+/icons/<codepoint>.svg and placed inline where the app previously showed an emoji
+character. No SVG artwork was edited. The CC BY-SA 4.0 license applies to these
+icon files; it does not extend to the application code, which is not derived from them.
+
+Attribution is also shown inside the app at the bottom of the screen
+("الأيقونات: OpenMoji · رخصة CC BY-SA 4.0").
+
+Game assets (racing pack, sounds, interface icons) remain Kenney CC0 — see
+games/race/CREDITS.txt. OpenMoji is NOT used inside the games.

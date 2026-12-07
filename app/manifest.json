@@ -1,0 +1,16 @@
+{
+  "name": "تعلّيم TAALIM",
+  "short_name": "تعلّيم",
+  "description": "منصة تعليمية مصرية: ولي الأمر بيدير حسابات أولاده، ومستر تعلّيم بيمشي معاهم خطوة بخطوة.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F5F7FB",
+  "theme_color": "#0051FA",
+  "icons": [
+    { "src": "./icon-64.png", "sizes": "64x64", "type": "image/png" },
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
