@@ -61,8 +61,16 @@
         }
       }
     ]
-  }
-  ,"triggers": {
-    "crons": ["0 3 * * *"]
-  }
+  },
+  "triggers": {
+    "crons": [
+      "0 3 * * *"
+    ]
+  },
+  "r2_buckets": [
+    {
+      "binding": "PAGES",
+      "bucket_name": "taalim-pages"
+    }
+  ]
 }

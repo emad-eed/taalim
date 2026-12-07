@@ -1,6 +1,6 @@
 /* TAALIM — صفحة الكتاب: في دروس الرياضيات الطالب يشوف صفحة الكتاب الحقيقية بدل النص */
 (() => {
-  const MANIFEST = "./pages/index.json";
+  const MANIFEST = "./pages/index.json?v=20261207n";
   let cache = null;
   let rawHTML = null;
   let rawLesson = null;
@@ -24,6 +24,9 @@
   .bp-bar{display:flex;justify-content:center;padding:2px 10px 12px}
   .bp-toggle{border:1px solid #D5DBE6;background:#fff;color:#334155;border-radius:999px;padding:9px 18px;font:inherit;font-size:14px;font-weight:600}
   .bp-hint{text-align:center;color:#7A879B;font-size:13px;padding:0 16px 10px}
+  .bp-page.bp-miss{display:none}
+  .bp-missbox{display:none;border-radius:14px;background:#F6F8FC;border:1px dashed #CBD5E1;color:#475569;padding:18px 16px;text-align:center;font-size:14px;line-height:1.8}
+  .bp-note{border-radius:12px;background:#EEF6FF;border:1px solid #CFE3FA;color:#1D4E89;padding:12px 14px;margin:8px 0 4px;font-size:13.5px;line-height:1.8}
   `;
 
   const ensureCSS = () => {
@@ -46,8 +49,35 @@
               `<a class="bp-page" href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="صفحة الكتاب ${i + 1}" loading="${i < 2 ? "eager" : "lazy"}"></a>`
           )
           .join("") +
-        `</div><div class="bp-hint">الصفحة زي ما هي في الكتاب. دوس على الصفحة لو عايز تكبّرها.</div>` +
+        `</div><div class="bp-missbox">صفحة الكتاب دي لسه بتترفع. جرّب تاني بعد شوية، أو دوس «شوف النص» وتقرا الدرس.</div>` +
+        `<div class="bp-hint">الصفحة زي ما هي في الكتاب. دوس على الصفحة لو عايز تكبّرها.</div>` +
         `<div class="bp-bar"><button class="bp-toggle" type="button">شوف النص</button></div>`;
+      const imgs = [...section.querySelectorAll(".bp-page img")];
+      let miss = 0;
+      const drop = (a) => {
+        if (!a || a.classList.contains("bp-miss")) return;
+        a.classList.add("bp-miss");
+        miss++;
+        if (miss >= imgs.length) {
+          if (rawHTML) {
+            render(section, entry, true);
+            const n = document.createElement("div");
+            n.className = "bp-note";
+            n.textContent = "الدرس ده بنقراه نص، لأن صفحة الكتاب مش متاحة.";
+            section.prepend(n);
+            return;
+          }
+          const box = section.querySelector(".bp-missbox");
+          if (box) box.style.display = "block";
+          const hint = section.querySelector(".bp-hint");
+          if (hint) hint.style.display = "none";
+        }
+      };
+      imgs.forEach((im) => {
+        const a = im.closest(".bp-page");
+        im.addEventListener("error", () => drop(a));
+        if (im.complete && im.naturalWidth === 0) drop(a);
+      });
     }
     const btn = section.querySelector(".bp-toggle");
     if (btn)
@@ -331,7 +361,8 @@
   window.__taalimLogActivity = logActivity;
 
   function compute(c) {
-    const act = jget(AKEY + c.id, {});
+    const srvAct = (c && c.activity && typeof c.activity === 'object') ? c.activity : {};
+    const act = Object.assign({}, srvAct, jget(AKEY + c.id, {}));
     const days = new Set(Object.keys(act));
     (c.exams || []).forEach((e) => e && e.date && days.add(e.date));
     (c.homeworks || []).forEach((h) => h && h.date && days.add(h.date));
@@ -396,6 +427,7 @@
       if (mm && init && String(init.method || "").toUpperCase() === "PUT" && typeof init.body === "string") {
         const id = decodeURIComponent(mm[1]);
         const body = JSON.parse(init.body);
+        body.activity = jget(AKEY + id, {});
         const st = loadState();
         const c = (st && (st.children || []).find((x) => x.id === id)) || null;
         if (c) {
@@ -587,7 +619,7 @@
       .then((r) => r.json())
       .then((d) => {
         if (!d || !d.ok || !Array.isArray(d.chunks) || !d.chunks.length) return null;
-        const text = d.chunks.map((c) => String(c.text || "")).join("\n").slice(0, 3000);
+        const text = d.chunks.map((c) => String(c.text || "")).join("\n");
         if (!text) return null;
         return { title: (d.lesson && d.lesson.title) || "", text: text };
       })

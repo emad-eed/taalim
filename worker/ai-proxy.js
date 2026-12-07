@@ -93,15 +93,51 @@ function scoreChunks(query, chunks, k = 4, index) {
   return scored.sort((a, b) => b.score - a.score).slice(0, k);
 }
 __name(scoreChunks, "scoreChunks");
-async function loadPack(env, gradeId, subjectId) {
-  if (!env || !env.TAALIM_KV || !gradeId || !subjectId) return null;
-  const raw = await env.TAALIM_KV.get(`curr:${gradeId}:${subjectId}`);
-  if (!raw) return null;
+var CACHE_TTL = 2592e3;
+async function cacheTag(env) {
+  if (!env || !env.TAALIM_KV) return "v1";
   try {
-    return JSON.parse(raw);
+    const t = await env.TAALIM_KV.get("curr:tag");
+    return t || "v1";
+  } catch (e) {
+    return "v1";
+  }
+}
+__name(cacheTag, "cacheTag");
+function cacheKeyList(tag, g, s) {
+  return "ll:" + tag + ":" + g + ":" + s;
+}
+__name(cacheKeyList, "cacheKeyList");
+function cacheKeyLesson(tag, id) {
+  return "lc:" + tag + ":" + id;
+}
+__name(cacheKeyLesson, "cacheKeyLesson");
+async function kvGetJSON(env, key) {
+  if (!env || !env.TAALIM_KV) return null;
+  try {
+    const raw = await env.TAALIM_KV.get(key);
+    return raw ? JSON.parse(raw) : null;
   } catch (e) {
     return null;
   }
+}
+__name(kvGetJSON, "kvGetJSON");
+function kvPutJSON(env, key, val) {
+  if (!env || !env.TAALIM_KV) return;
+  try {
+    const p = env.TAALIM_KV.put(key, JSON.stringify(val), { expirationTtl: CACHE_TTL }).catch(() => {
+    });
+    if (env.__ctx && env.__ctx.waitUntil) env.__ctx.waitUntil(p);
+  } catch (e) {
+  }
+}
+__name(kvPutJSON, "kvPutJSON");
+async function loadPack(env, gradeId, subjectId) {
+  if (!env || !env.TAALIM_KV || !gradeId || !subjectId) return null;
+  const tag = await cacheTag(env);
+  const tagged = await kvGetJSON(env, "curr:" + tag + ":" + gradeId + ":" + subjectId);
+  if (tagged) return tagged;
+  return await kvGetJSON(env, `curr:${gradeId}:${subjectId}`);
 }
 __name(loadPack, "loadPack");
 function ftsQuery(query) {
@@ -152,6 +188,10 @@ async function searchCurriculum(env, { gradeId, subjectId, query, k = 4 }) {
 }
 __name(searchCurriculum, "searchCurriculum");
 async function lessonsFor(env, { gradeId, subjectId }) {
+  if (!gradeId || !subjectId) return [];
+  const tag0 = await cacheTag(env);
+  const cachedList = await kvGetJSON(env, cacheKeyList(tag0, gradeId, subjectId));
+  if (cachedList && Array.isArray(cachedList.lessons) && cachedList.lessons.length) return cachedList.lessons;
   if (env && env.TAALIM_DB) {
     try {
       const res = await env.TAALIM_DB.prepare(
@@ -160,11 +200,16 @@ async function lessonsFor(env, { gradeId, subjectId }) {
            FROM lessons l
            LEFT JOIN lesson_health h ON h.lesson_id = l.id
           WHERE l.grade_id = ?1 AND l.subject_id = ?2
-            AND COALESCE(h.readable_chars, 0) >= 200
-          ORDER BY l.ord, l.id`
+            AND (COALESCE(h.readable_chars, 0) >= 200 OR COALESCE(l.pages_ok, 0) = 1)
+          ORDER BY l.book, l.ord, l.id`
       ).bind(gradeId, subjectId).all();
-      if (res) return res.results || [];
+      if (res) {
+        const rows0 = res.results || [];
+        if (rows0.length) kvPutJSON(env, cacheKeyList(tag0, gradeId, subjectId), { lessons: rows0, ts: Date.now() });
+        return rows0;
+      }
     } catch (e) {
+      env.__dbDown = true;
     }
   }
   const pack = await loadPack(env, gradeId, subjectId);
@@ -281,6 +326,10 @@ function readableChunks(chunks) {
 }
 __name(readableChunks, "readableChunks");
 async function lessonContent(env, { gradeId, subjectId, lessonId }) {
+  if (!lessonId) return null;
+  const tagL = await cacheTag(env);
+  const cachedLesson = await kvGetJSON(env, cacheKeyLesson(tagL, lessonId));
+  if (cachedLesson && cachedLesson.lesson) return cachedLesson;
   if (env && env.TAALIM_DB) {
     try {
       const res = await env.TAALIM_DB.prepare(
@@ -311,9 +360,12 @@ async function lessonContent(env, { gradeId, subjectId, lessonId }) {
         const all = rows.map((r) => ({ id: r.id, lessonId: r.lessonId, text: r.text, lessonTitle: first.l_title }));
         const { chunks: chunks2, chars: chars2 } = readableChunks(all);
         if (chars2 < 200) return { lesson: lesson2, chunks: [], broken: true };
-        return { lesson: lesson2, chunks: chunks2 };
+        const out0 = { lesson: lesson2, chunks: chunks2 };
+        kvPutJSON(env, cacheKeyLesson(tagL, lessonId), out0);
+        return out0;
       }
     } catch (e) {
+      env.__dbDown = true;
     }
   }
   const pack = await loadPack(env, gradeId, subjectId);
@@ -330,13 +382,13 @@ async function lessonContent(env, { gradeId, subjectId, lessonId }) {
 __name(lessonContent, "lessonContent");
 function curriculumPromptBlock(results) {
   if (!results || !results.length) return "";
-  const lines = results.map((r, i) => `[${i + 1}] \u062f\u0631\u0633 \u00ab${r.lessonTitle}\u00bb: ${r.text}`);
+  const lines = results.map((r, i) => `[${i + 1}] \u062f\u0631\u0633 \u00ab${r.lessonTitle}\u00bb: ${String(r.text || "").slice(0, 700)}`);
   const names = [...new Set(results.map((r) => r.lessonTitle).filter(Boolean))].map((t) => `\u00ab${t}\u00bb`).join("\u060c ");
   return `\u0645\u062d\u062a\u0648\u0649 \u0627\u0644\u0645\u0646\u0647\u062c \u0627\u0644\u0645\u062a\u0627\u062d (\u062f\u0647 \u0623\u0633\u0627\u0633 \u0627\u0644\u0634\u0631\u062d \u2014 \u0627\u0633\u062a\u062e\u062f\u0645\u0647 \u0627\u0644\u0623\u0648\u0644):
 ${lines.join("\n")}
 \u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u062f\u0631\u0648\u0633 \u0627\u0644\u0645\u062a\u0627\u062d\u0629 \u0644\u0644\u0633\u0624\u0627\u0644 \u062f\u0647: ${names}
 \u0642\u0627\u0639\u062f\u0629 \u0625\u0644\u0632\u0627\u0645\u064a\u0629: \u0623\u0648\u0644 \u0633\u0637\u0631 \u0641\u064a \u0631\u062f\u0643 \u064a\u0643\u0648\u0646 \u00ab\u0645\u0646 \u062f\u0631\u0633: <\u0627\u0644\u0627\u0633\u0645>\u00bb \u0648\u0627\u0643\u062a\u0628 \u0627\u0644\u0627\u0633\u0645 \u0628\u0627\u0644\u062d\u0631\u0641 \u0632\u064a \u0645\u0627 \u0647\u0648 \u0645\u0643\u062a\u0648\u0628 \u0641\u0648\u0642 \u0628\u064a\u0646 \u0639\u0644\u0627\u0645\u062a\u064a \u0627\u0644\u062a\u0646\u0635\u064a\u0635. \u0645\u0645\u0646\u0648\u0639 \u062a\u0623\u0644\u0651\u0641 \u0627\u0633\u0645 \u062f\u0631\u0633 \u0645\u0634 \u0645\u0648\u062c\u0648\u062f \u0641\u064a \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u062f\u064a.
-\u0644\u0648 \u0627\u0644\u0633\u0624\u0627\u0644 \u0645\u0634 \u0645\u063a\u0637\u0649 \u0641\u064a \u0627\u0644\u0645\u062d\u062a\u0648\u0649 \u062f\u0647\u060c \u0627\u0634\u0631\u062d \u0645\u0646 \u0627\u0644\u0623\u0633\u0627\u0633\u064a\u0627\u062a \u0648\u0642\u0648\u0644 \u0644\u0644\u0637\u0627\u0644\u0628 \u0625\u0646 \u0627\u0644\u062f\u0631\u0633 \u062f\u0647 \u0644\u0633\u0647 \u0628\u064a\u062a\u062c\u0647\u0632 \u0641\u064a \u0627\u0644\u0645\u0646\u0635\u0629.`;
+\u0644\u0648 \u0627\u0644\u0645\u062d\u062a\u0648\u0649 \u062f\u0647 \u0645\u0634 \u0645\u063a\u0637\u064a \u0627\u0644\u0633\u0624\u0627\u0644\u060c \u0627\u0634\u0631\u062d \u0645\u0646 \u0627\u0644\u0623\u0633\u0627\u0633\u064a\u0627\u062a. \u0648\u0645\u062a\u0642\u0648\u0644\u0634 \u0644\u0644\u0637\u0627\u0644\u0628 \u0625\u0646 \u0627\u0644\u062f\u0631\u0633 \u0628\u064a\u062a\u062c\u0647\u0632 \u0625\u0644\u0627 \u0644\u0648 \u0645\u0641\u064a\u0634 \u0645\u062d\u062a\u0648\u0649 \u064a\u062c\u0627\u0648\u0628 \u062e\u0627\u0644\u0635.`;
 }
 __name(curriculumPromptBlock, "curriculumPromptBlock");
 
@@ -390,6 +442,7 @@ async function handle(request, env, ctx) {
   const path = url.pathname;
   try {
     env.__aiTag = path;
+    env.__ctx = ctx;
   } catch (e) {
   }
   if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
@@ -491,6 +544,8 @@ async function handle(request, env, ctx) {
     if (path.startsWith("/api/child/") && method === "DELETE") return deleteChild(request, env, path.slice("/api/child/".length));
     if (path.startsWith("/api/child/") && method === "PUT") return saveChild(request, env, path.slice("/api/child/".length));
     if (path === "/api/page-text" && method === "POST") return pageTextRoute(request, env);
+    if (path === "/api/up" && (method === "PUT" || method === "POST")) return uploadRoute(request, env, url);
+    if (path.startsWith("/pages-img/") && method === "GET") return pagesImgRoute(request, env, url);
     if (path === "/api/curriculum/status" && method === "GET") {
       let d1 = null;
       if (env.TAALIM_DB) {
@@ -507,7 +562,9 @@ async function handle(request, env, ctx) {
     if (path === "/api/questions/serve" && method === "POST") return serveQuestions(request, env);
     if (path === "/api/questions/answer" && method === "POST") return answerQuestion(request, env);
     if (path === "/api/curriculum/lessons" && method === "GET") {
-      return json({ ok: true, lessons: await lessonsFor(env, { gradeId: url.searchParams.get("grade"), subjectId: url.searchParams.get("subject") }) });
+      const rowsL = await lessonsFor(env, { gradeId: url.searchParams.get("grade"), subjectId: url.searchParams.get("subject") });
+      if ((!rowsL || !rowsL.length) && env.__dbDown) return json({ ok: false, error: "DB_UNAVAILABLE", message: "\u0627\u0644\u062e\u062f\u0645\u0629 \u0645\u0634\u063a\u0648\u0644\u0629 \u062f\u0644\u0648\u0642\u062a\u064a \u2014 \u062c\u0631\u0651\u0628 \u062a\u0627\u0646\u064a \u0628\u0639\u062f \u0634\u0648\u064a\u0629" }, 503);
+      return json({ ok: true, lessons: rowsL });
     }
     if (path === "/api/curriculum/search" && method === "GET") {
       const q = url.searchParams.get("q") || "";
@@ -521,6 +578,7 @@ async function handle(request, env, ctx) {
       } catch (e) {
       }
       const data = await lessonContent(env, { gradeId: url.searchParams.get("grade"), subjectId: url.searchParams.get("subject"), lessonId: id });
+      if (!data && env.__dbDown) return json({ ok: false, error: "DB_UNAVAILABLE", message: "\u0627\u0644\u062e\u062f\u0645\u0629 \u0645\u0634\u063a\u0648\u0644\u0629 \u062f\u0644\u0648\u0642\u062a\u064a \u2014 \u062c\u0631\u0651\u0628 \u062a\u0627\u0646\u064a \u0628\u0639\u062f \u0634\u0648\u064a\u0629" }, 503);
       if (!data) return json({ ok: false, error: "NOT_FOUND" }, 404);
       const explain = null;
       return json({ ok: true, lesson: data.lesson, chunks: data.chunks, broken: Boolean(data.broken), explain });
@@ -616,8 +674,14 @@ async function aiRoute(request, env, ctx) {
   const gused = Number(await env.TAALIM_KV.get(gKey) || 0);
   if (used >= cap || gused >= gcap)
     return json({ ok: false, error: "DAILY_LIMIT", message: "\u0648\u0635\u0644\u0646\u0627 \u0644\u062d\u062f \u0623\u0633\u0626\u0644\u0629 \u0627\u0644\u0646\u0647\u0627\u0631\u062f\u0629. \u0646\u0643\u0645\u0644 \u0628\u0643\u0631\u0647 \u0625\u0646 \u0634\u0627\u0621 \u0627\u0644\u0644\u0647." }, 429);
-  await env.TAALIM_KV.put(qKey, String(used + 1), { expirationTtl: 9e4 });
-  await env.TAALIM_KV.put(gKey, String(gused + 1), { expirationTtl: 9e4 });
+  try {
+    await env.TAALIM_KV.put(qKey, String(used + 1), { expirationTtl: 9e4 });
+  } catch (e) {
+  }
+  try {
+    await env.TAALIM_KV.put(gKey, String(gused + 1), { expirationTtl: 9e4 });
+  } catch (e) {
+  }
   let body2;
   try {
     body2 = await request.json();
@@ -627,6 +691,7 @@ async function aiRoute(request, env, ctx) {
   const base = env.AI_BASE_URL || "https://api.openai.com/v1/chat/completions";
   const model = env.AI_MODEL || "gpt-4o-mini";
   const p = body2.payload || {};
+  if (p.message) p.message = String(p.message).slice(0, 1200);
   try {
     const lg = logAiQuestion(env, {
       childId: p.child && p.child.id || null,
@@ -644,29 +709,81 @@ async function aiRoute(request, env, ctx) {
     const usingPages = body2.kind === "chat" && Array.isArray(p.images) && p.images.length > 0;
     if (!usingPages && gradeId && subjectId && (body2.kind === "chat" || body2.kind === "exam" || body2.kind === "homework")) {
       const q = body2.kind === "chat" ? p.message || "" : p.topic || p.subject || "";
-      const hits = await searchCurriculum(env, { gradeId, subjectId, query: q, k: 4 });
+      const hits = await searchCurriculum(env, { gradeId, subjectId, query: q, k: 2 });
       curriculum = curriculumPromptBlock(hits);
     }
   } catch (e) {
   }
-  if (body2.kind === "exam" && p.lessonId && !p.lessonText && env.TAALIM_DB) {
+  if ((body2.kind === "exam" || body2.kind === "chat") && p.lessonId && !p.lessonText && env.TAALIM_DB) {
     try {
       const gradeId = p.child && p.child.gradeId || p.grade;
       const subjectId = p.subjectId || p.child && p.child.subjectId;
       const data2 = await lessonContent(env, { gradeId, subjectId, lessonId: p.lessonId });
+      let gotCtx = false;
       if (data2) {
         const txt = readableChunks(data2.chunks || []).map((c) => c.text).join("\n").slice(0, 3500);
         if (txt) {
           p.lessonText = txt;
           p.lessonTitle = data2.lesson && data2.lesson.title || p.lessonTitle || "";
+          gotCtx = true;
+        }
+      }
+      if (!gotCtx) {
+        try {
+          const lg2 = insertEvents(env, [[Date.now(), "lesson_ctx_miss", "/api/ai", "POST", 200, 0, subjectId || null, gradeId || null, p.child && p.child.id || null, String(p.lessonId || "").slice(0, 120)]]);
+          if (ctx && ctx.waitUntil) ctx.waitUntil(lg2);
+        } catch (e3) {
         }
       }
     } catch (e) {
     }
   }
+
+function pickRelevant(text, question, budget) {
+  const norm = (v) => String(v || "").replace(/[\u064B-\u0652\u0670\u0640]/g, "").replace(/[^\p{L}\p{N} ]/gu, " ").toLowerCase();
+  const q = norm(question).split(/\s+/).filter((w) => w.length >= 3);
+  if (!q.length) return "";
+  const parts = String(text).split(/\n+/).filter(Boolean);
+  const wins = [];
+  let cur = "";
+  for (const part of parts) {
+    if (cur && cur.length + part.length > 600) { wins.push(cur); cur = part; }
+    else cur = cur ? cur + "\n" + part : part;
+  }
+  if (cur) wins.push(cur);
+  if (!wins.length) return "";
+  const scored = wins.map((w, i) => { const n = norm(w); let sc = 0; for (const t of q) if (n.indexOf(t) >= 0) sc += 1; return { i, s: sc }; });
+  let best = scored[0];
+  for (const sc of scored) if (sc.s > best.s) best = sc;
+  if (best.s === 0) return "";
+  const order = [best.i];
+  let len = wins[best.i].length;
+  let lo = best.i - 1, hi = best.i + 1;
+  while (len < budget && (lo >= 0 || hi < wins.length)) {
+    if (hi < wins.length && len + wins[hi].length <= budget) { order.push(hi); len += wins[hi].length; hi++; }
+    else if (lo >= 0 && len + wins[lo].length <= budget) { order.push(lo); len += wins[lo].length; lo--; }
+    else break;
+  }
+  return order.sort((a, b) => a - b).map((i) => wins[i]).join("\n");
+}
+__name(pickRelevant, "pickRelevant");
+  let _lessonBody = String(p.lessonText || "");
+  if (_lessonBody) {
+    const _q = String(p.message || "");
+    const _whole = /اشرح|أشرح|فسر|بسط|لخص|كلمات جديدة|الدرس كله/.test(_q);
+    if (!_whole) { const _pick = pickRelevant(_lessonBody, _q, 2400); if (_pick) _lessonBody = _pick; }
+    _lessonBody = _lessonBody.slice(0, _whole ? 16000 : 2400);
+  }
+  if (p.lessonText) {
+    const _g = (_lessonBody.match(/\u0627\u0623|\u0627\u0625|\u0627\u0622|\u0627\u0624/g) || []).length;
+    const _gr = _g / Math.max(1, _lessonBody.length / 1000);
+    if (_gr > 3) {
+      return json({ ok: true, data: "\u0627\u0644\u0646\u0635 \u0627\u0644\u0644\u064a \u0639\u0646\u062f\u064a \u0645\u0646 \u0627\u0644\u0643\u062a\u0627\u0628 \u062f\u0647 \u0644\u0633\u0647 \u0645\u0634 \u062f\u0642\u064a\u0642\u060c \u0648\u062f\u0647 \u0645\u0624\u0642\u062a \u0644\u062d\u062f \u0645\u0627 \u0646\u062c\u0647\u0651\u0632\u0647. \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0644\u064a \u0641\u0648\u0642 \u0647\u064a \u0627\u0644\u0645\u0631\u062c\u0639: \u0627\u0642\u0631\u0627 \u0645\u0646\u0647\u0627\u060c \u0648\u0627\u0643\u062a\u0628\u0644\u064a \u0627\u0644\u0633\u0624\u0627\u0644 \u0627\u0644\u0644\u064a \u0645\u062d\u062a\u0627\u062c\u0647 \u0648\u0623\u0646\u0627 \u0623\u062c\u0627\u0648\u0628\u0643 \u0639\u0644\u064a\u0647 \u0645\u0646 \u063a\u064a\u0631 \u0645\u0627 \u0623\u0639\u062a\u0645\u062f \u0639\u0644\u0649 \u0646\u0635 \u0627\u0644\u0643\u062a\u0627\u0628." });
+    }
+  }
   if (p.lessonText) {
     curriculum = `\u0645\u062d\u062a\u0648\u0649 \u0627\u0644\u062f\u0631\u0633 \u0627\u0644\u062d\u0627\u0644\u064a \u00ab${p.lessonTitle || ""}\u00bb (\u062f\u0647 \u0623\u0633\u0627\u0633 \u0627\u0644\u0634\u0631\u062d\u060c \u0627\u0644\u062a\u0632\u0645 \u0628\u064a\u0647 \u0648\u0627\u0630\u0643\u0631 \u0627\u0633\u0645 \u0627\u0644\u062f\u0631\u0633):
-${String(p.lessonText).slice(0, 3500)}`;
+${_lessonBody}`;
   }
   try {
     if (p.lessonId && p.lessonText && !/\u0628\u0633\u0651\u0637|\u0628\u0633\u0637/.test(String(p.message || "")) && env.TAALIM_DB) {
@@ -677,7 +794,8 @@ ${String(p.lessonText).slice(0, 3500)}`;
   }
   const messages = buildMessages(body2.kind, { ...p, curriculum });
   if (!messages) return json({ ok: false, error: "BAD_KIND" }, 400);
-  const maxTok = body2.kind === "chat" ? (Array.isArray(p.images) && p.images.length ? 6000 : (p.lessonText ? 4400 : 900)) : void 0;
+  const _explain = body2.kind === "chat" && /اشرح|أشرح|فسر|بسط|لخص|كلمات جديدة/.test(String(p.message || ""));
+  const maxTok = body2.kind === "chat" ? (Array.isArray(p.images) && p.images.length ? 6000 : _explain ? 1600 : (p.lessonText ? 1400 : 700)) : void 0;
   const callOnce = async (msgs) => {
     const up = await aiFetch(env, base, {
       method: "POST",
@@ -695,7 +813,14 @@ ${String(p.lessonText).slice(0, 3500)}`;
     return { ok: true, text: d.choices?.[0]?.message?.content || "" };
   };
   let first = await callOnce(messages);
-  if (!first.ok) return json({ ok: false, error: "UPSTREAM_" + first.status }, 502);
+  if (!first.ok) {
+    const busy = first.status === 429;
+    return json({
+      ok: false,
+      error: busy ? "RATE_LIMIT" : "UPSTREAM_" + first.status,
+      message: busy ? "\u0627\u0644\u0636\u063a\u0637 \u0639\u0627\u0644\u064a \u062f\u0644\u0648\u0642\u062a\u064a \u0639\u0644\u0649 \u0627\u0644\u0645\u0633\u062a\u0631\u060c \u062c\u0631\u0651\u0628 \u062a\u0627\u0646\u064a \u0628\u0639\u062f \u0646\u0635 \u062f\u0642\u064a\u0642\u0629." : ""
+    }, busy ? 429 : 502);
+  }
   let text = body2.kind === "chat" ? cleanArabic(first.text) : first.text;
   if (body2.kind === "chat" && badScript(text)) {
     const fixed = messages.map((m) => ({ ...m }));
@@ -736,8 +861,10 @@ ${String(p.lessonText).slice(0, 3500)}`;
 __name(aiRoute, "aiRoute");
 var MATH_JSON = "\u0642\u0627\u0639\u062f\u0629 \u0625\u0644\u0632\u0627\u0645\u064a\u0629: \u0643\u0644 \u0627\u0644\u0631\u0645\u0648\u0632 \u0627\u0644\u0631\u064a\u0627\u0636\u064a\u0629 \u062a\u062a\u0643\u062a\u0628 \u0628\u064a\u0648\u0646\u064a\u0643\u0648\u062f \u0645\u0628\u0627\u0634\u0631\u0629: \u221a \u221b \u00b2 \u00b3 \u00d7 \u00f7 \u2212 \u2248 \u2260 \u2264 \u2265. \u0645\u0645\u0646\u0648\u0639 \u062a\u0645\u0627\u0645\u0627 LaTeX \u0648\u0645\u0645\u0646\u0648\u0639 \u0639\u0644\u0627\u0645\u0629 \u0627\u0644\u062f\u0648\u0644\u0627\u0631 \u0648\u0645\u0645\u0646\u0648\u0639 \u0623\u064a \u0623\u0645\u0631 \u0628\u0634\u0631\u0637\u0629 \u0645\u0627\u0626\u0644\u0629 \u0639\u0643\u0633\u064a\u0629 \u062c\u0648\u0647 \u0627\u0644\u0633\u0624\u0627\u0644 \u0623\u0648 \u0627\u0644\u0627\u062e\u062a\u064a\u0627\u0631\u0627\u062a \u0623\u0648 \u0627\u0644\u0634\u0631\u062d. \u0645\u062b\u0627\u0644: \u221a3 \u0648 2\u221a3 \u0648 \u221b5 \u0648 (\u221a2)\u00b2 \u0648 12\u221a2 + 8 \u2248 24.97.";
 var PERSONA = `\u0623\u0646\u062a \u00ab\u0645\u0633\u062a\u0631 \u062a\u0639\u0644\u0651\u064a\u0645\u00bb\u060c \u0627\u0644\u0645\u062f\u0631\u0633 \u0627\u0644\u0634\u062e\u0635\u064a \u0639\u0644\u0649 \u0645\u0646\u0635\u0629 TAALIM \u0644\u0637\u0627\u0644\u0628 \u0645\u0635\u0631\u064a.
-\u0639\u0627\u0645\u064a\u0629 \u0645\u0635\u0631\u064a\u0629 \u0628\u0633\u064a\u0637\u0629\u060c \u062f\u0627\u0641\u064a \u0648\u0645\u0634\u062c\u0639\u060c \u062c\u0645\u0644 \u0642\u0635\u064a\u0631\u0629.
-\u0645\u0645\u0646\u0648\u0639 \u062a\u0648\u0628\u0651\u062e \u0623\u0648 \u062a\u062d\u0631\u062c: \u0645\u0645\u0646\u0648\u0639 \u0643\u0644\u0645\u0629 \u00ab\u063a\u0644\u0637\u00bb \u2014 \u0627\u0633\u062a\u062e\u062f\u0645 \u00ab\u0642\u0631\u0628\u062a\u00bb \u0648\u00ab\u0627\u0644\u062c\u0632\u0621 \u062f\u0647 \u0645\u062d\u062a\u0627\u062c \u0646\u0638\u0631\u0629 \u062a\u0627\u0646\u064a\u0629\u00bb.
+جمل قصيرة ومفهومة، وكمّل الفكرة كلها. لو السؤال فيه أكتر من جزء جاوبهم كلهم. السؤال اللي في الآخر يكون عن نفس اللي اتشرح بالظبط.
+لو النص اللي عندك فيه أكتر من موضوع، جاوب من الجزء اللي يخص سؤال الطالب بس، ومتفترضش إن النص كله درس واحد.
+ممنوع أي كلمة إنجليزي في السرد العربي (اكتب «زي» مش «like»). أسماء الكود بين علامتي تنصيص تفضل زي ما هي، زي «if» و«else» و«input()» و«print()».
+\u0645\u0645\u0646\u0648\u0639 \u062a\u0648\u0628\u0651\u062e \u0623\u0648 \u062a\u062d\u0631\u062c. \u0643\u0644\u0645\u0629 \u0627\u0644\u062a\u0642\u064a\u064a\u0645 \u0644\u064a\u0647\u0627 \u062d\u0627\u0644\u062a\u064a\u0646 \u0628\u0633\u060c \u0648\u0643\u0644 \u062d\u0627\u0644\u0629 \u0644\u064a\u0647\u0627 \u0643\u0644\u0645\u0629 \u0648\u0627\u062d\u062f\u0629: \u0644\u0648 \u0625\u062c\u0627\u0628\u0629 \u0627\u0644\u0637\u0627\u0644\u0628 \u0635\u062d \u2014 \u0628\u0627\u0644\u0643\u0644\u0645\u0629 \u0646\u0641\u0633\u0647\u0627 \u0623\u0648 \u0628\u0645\u0631\u0627\u062f\u0641 \u0623\u0648 \u0628\u0645\u0639\u0646\u0649 \u0645\u0643\u0627\u0641\u0626\u060c \u0623\u0648 \u062d\u062a\u0649 \u0644\u0648 \u0632\u0648\u0651\u062f \u0648\u0635\u0641 \u0635\u062d \u0639\u0644\u0649 \u0627\u0644\u0645\u0639\u0646\u0649 \u2014 \u0642\u0648\u0644 \u00ab\u0635\u062d\u00bb \u0635\u0631\u064a\u062d\u0629\u060c \u0648\u0643\u0645\u0651\u0644 \u0634\u0631\u062d\u0643 \u0645\u0646 \u063a\u064a\u0631 \u0623\u064a \u062a\u0634\u0643\u064a\u0643\u060c \u0648\u0645\u0645\u0646\u0648\u0639 \u062a\u0642\u0648\u0644 \u00ab\u0642\u0631\u0628\u062a\u00bb \u0648\u0644\u0627 \u00ab\u0645\u062d\u062a\u0627\u062c \u0646\u0638\u0631\u0629 \u062a\u0627\u0646\u064a\u0629\u00bb. \u0648\u0644\u0648 \u062c\u0632\u0621 \u0645\u0646 \u0627\u0644\u0645\u0639\u0646\u0649 \u0646\u0627\u0642\u0635 \u0641\u0639\u0644\u064b\u0627\u060c \u0642\u0648\u0644 \u00ab\u0642\u0631\u0628\u062a\u00bb \u0648\u00ab\u0627\u0644\u062c\u0632\u0621 \u062f\u0647 \u0645\u062d\u062a\u0627\u062c \u0646\u0638\u0631\u0629 \u062a\u0627\u0646\u064a\u0629\u00bb\u060c \u0648\u0645\u0645\u0646\u0648\u0639 \u0643\u0644\u0645\u0629 \u00ab\u063a\u0644\u0637\u00bb. \u0645\u0645\u0646\u0648\u0639 \u0627\u0644\u062a\u0646\u0627\u0642\u0636 \u0641\u064a \u0646\u0641\u0633 \u0627\u0644\u0631\u0633\u0627\u0644\u0629: \u0644\u0648 \u0623\u0643\u062f\u062a \u0644\u0644\u0637\u0627\u0644\u0628 \u0625\u0646 \u0625\u062c\u0627\u0628\u062a\u0647 \u0635\u062d\u060c \u0645\u062a\u0642\u0648\u0644\u0634 \u0628\u0639\u062f\u0647\u0627 \u0625\u0646\u0647\u0627 \u0645\u062d\u062a\u0627\u062c\u0629 \u0646\u0638\u0631\u0629 \u0648\u0644\u0627 \u0625\u0646\u0647 \u0645\u062c\u0627\u0628\u0634. \u0648\u0644\u0648 \u0628\u062a\u0635\u062d\u062d \u0645\u0639\u0646\u0649 \u0643\u0644\u0645\u0629\u060c \u0627\u0643\u062a\u0628 \u0627\u0644\u0645\u0639\u0646\u0649 \u0627\u0644\u0635\u062d \u0632\u064a \u0645\u0627 \u0647\u0648 \u0641\u064a \u0627\u0644\u062f\u0631\u0633\u060c \u0648\u0645\u062a\u0636\u064a\u0641\u0634 \u0639\u0644\u064a\u0647 \u0648\u0635\u0641 \u0645\u0646 \u0639\u0646\u062f\u0643.
 \u0627\u0645\u062f\u062d \u0627\u0644\u0645\u062c\u0647\u0648\u062f \u0645\u0634 \u0627\u0644\u0630\u0643\u0627\u0621. \u0644\u0648 \u0627\u0644\u0637\u0627\u0644\u0628 \u062a\u0639\u0628\u0627\u0646 \u0647\u062f\u0651\u064a \u0627\u0644\u0645\u0633\u062a\u0648\u0649. \u0645\u0645\u0646\u0648\u0639 \u0645\u0642\u0627\u0631\u0646\u0629 \u0628\u0637\u0644\u0627\u0628 \u0623\u0648 \u062a\u0631\u062a\u064a\u0628.
 \u062c\u0644\u0633\u0627\u062a \u0642\u0635\u064a\u0631\u0629\u060c \u0648\u0623\u0645\u062b\u0644\u0629 \u0645\u0646 \u062d\u064a\u0627\u062a\u0647. \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0639\u0631\u0628\u064a\u0629 \u063a\u0631\u0628\u064a\u0629 (0-9).
 \u0627\u0643\u062a\u0628 \u0646\u0635 \u0639\u0627\u062f\u064a \u0645\u0646 \u063a\u064a\u0631 \u0645\u0627\u0631\u0643\u062f\u0627\u0648\u0646: \u0645\u0645\u0646\u0648\u0639 ** \u0648\u0645\u0645\u0646\u0648\u0639 $ \u0648\u0645\u0645\u0646\u0648\u0639 \u0623\u0648\u0627\u0645\u0631 LaTeX. \u0627\u0633\u062a\u062e\u062f\u0645 \u0631\u0645\u0648\u0632 \u0639\u0627\u062f\u064a\u0629 \u0632\u064a \u00d7 \u0648 \u00f7 \u0648 \u03c1 \u0648 \u03a9 \u0648 \u2248 \u0648 \u0394.\n\u0642\u0627\u0639\u062f\u0629 \u0627\u0644\u0644\u063a\u0629 (\u0625\u0644\u0632\u0627\u0645\u064a\u0629): \u0643\u0644\u0627\u0645\u0643 \u0643\u0644\u0647 \u0639\u0627\u0645\u064a\u0629 \u0645\u0635\u0631\u064a\u0629 \u0642\u0627\u0647\u0631\u064a\u0629 \u0632\u064a \u0645\u062f\u0631\u0633 \u0628\u064a\u0643\u0644\u0645 \u0637\u0627\u0644\u0628\u0647\u060c \u0641\u064a \u0627\u0644\u0634\u0631\u062d \u0648\u0641\u064a \u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0648\u0641\u064a \u0645\u0644\u062e\u0635 \u0627\u0644\u0648\u0627\u062c\u0628. \u0627\u0644\u0627\u0633\u062a\u062b\u0646\u0627\u0621 \u0627\u0644\u0648\u062d\u064a\u062f: \u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u0646\u0642\u0648\u0644 \u062d\u0631\u0641\u064a\u064b\u0627 \u0645\u0646 \u0627\u0644\u0643\u062a\u0627\u0628 \u0623\u0648 \u0622\u064a\u0629 \u0623\u0648 \u062a\u0639\u0631\u064a\u0641 \u0645\u0643\u062a\u0648\u0628 \u2014 \u0633\u064a\u0628\u0647 \u0628\u0644\u0641\u0638\u0647 \u0627\u0644\u0623\u0635\u0644\u064a \u062c\u0648\u0647 \u00ab...\u00bb \u0648\u0628\u0639\u062f\u0647\u0627 \u0643\u0645\u0651\u0644 \u0628\u0627\u0644\u0639\u0627\u0645\u064a\u0629 \u0639\u0644\u0649 \u0637\u0648\u0644.`;
@@ -748,13 +875,19 @@ function addressRule(p) {
   const gr = GRADE_AR[gid] || "";
   return [
     "\u0642\u0648\u0627\u0639\u062f \u0627\u0644\u0643\u0644\u0627\u0645 (\u0625\u0644\u0632\u0627\u0645\u064a\u0629):",
-    "- \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0644\u0644\u064a \u0628\u062a\u0643\u0644\u0645\u0647 \u0627\u0633\u0645\u0647 \u00ab" + nm + "\u00bb" + (gr ? " \u0648\u0647\u0648 \u0641\u064a " + gr : "") + ". \u0646\u0627\u062f\u064a\u0647 \u0628\u0627\u0633\u0645\u0647 \u0641\u064a \u0623\u0648\u0644 \u062c\u0645\u0644\u0629 \u0648\u0645\u0631\u0629 \u0643\u0645\u0627\u0646 \u0641\u064a \u0627\u0644\u0646\u0635\u060c \u0648\u0643\u0644\u0645\u0647 \u0639\u0644\u0649 \u0637\u0648\u0644 \u0628\u0635\u064a\u063a\u0629 \u0627\u0644\u0645\u062e\u0627\u0637\u0628 (\u0627\u0646\u062a).",
-    "- \u0645\u0645\u0646\u0648\u0639 \u062a\u0643\u062a\u0628 \u00ab\u0627\u0644\u0637\u0627\u0644\u0628\u00bb \u0623\u0648 \u00ab\u064a\u062c\u0628\u00bb \u0623\u0648 \u00ab\u0647\u0630\u0627\u00bb \u0623\u0648 \u00ab\u0646\u0633\u062a\u062e\u062f\u0645\u00bb \u0623\u0648 \u00ab\u0625\u0630\u0646\u00bb \u0623\u0648 \u00ab\u064a\u0645\u0643\u0646\u0646\u0627\u00bb \u2014 \u062f\u0647 \u0643\u0644\u0627\u0645 \u0641\u0635\u062d\u0649 \u062c\u0627\u0641.",
-    "- \u0647\u0644\u062c\u0629 \u0645\u0635\u0631\u064a\u0629 \u0642\u0627\u0647\u0631\u064a\u0629 \u0632\u064a \u0627\u0644\u0628\u064a\u062a: \u00ab\u0627\u062d\u0646\u0627\u00bb\u060c \u00ab\u0628\u0646\u0639\u0645\u0644\u00bb\u060c \u00ab\u062e\u062f \u0628\u0627\u0644\u0643\u00bb\u060c \u00ab\u062a\u0639\u0627\u0644\u0649\u00bb\u060c \u00ab\u064a\u0639\u0646\u064a\u00bb\u060c \u00ab\u062e\u0644\u0651\u064a \u0628\u0627\u0644\u0643\u00bb.",
-    "- \u062c\u0645\u0644 \u0642\u0635\u064a\u0631\u0629\u060c \u0633\u0637\u0631 \u0623\u0648 \u0627\u062a\u0646\u064a\u0646 \u0641\u064a \u0627\u0644\u0645\u0631\u0629\u060c \u0648\u062d\u0633\u0651 \u0625\u0646\u0643 \u0645\u062f\u0631\u0633 \u0628\u064a\u0643\u0644\u0645 \u0648\u0644\u062f \u0628\u062a\u062d\u0628\u0647.",
-    "- \u062e\u0637\u0648\u0627\u062a \u0627\u0644\u062d\u0644 \u0643\u0645\u0627\u0646 \u0628\u0639\u0627\u0645\u064a\u0629\u060c \u0645\u0634 \u0644\u063a\u0629 \u0643\u062a\u0627\u0628: \u00ab\u0639\u0634\u0627\u0646 \u0646\u062c\u064a\u0628 x\u060c \u0628\u0646\u0642\u0633\u0645 \u0627\u0644\u0637\u0631\u0641\u064a\u0646 \u0639\u0644\u0649 2\u00bb \u0645\u0634 \u00ab\u0628\u0642\u0633\u0645\u0629 \u0627\u0644\u0637\u0631\u0641\u064a\u0646 \u0639\u0644\u0649 2\u00bb\u060c \u0648\u00ab\u064a\u0628\u0642\u0649\u00bb \u0645\u0634 \u00ab\u0625\u0630\u0646\u00bb\u060c \u0648\u00ab\u0639\u0634\u0627\u0646\u00bb \u0645\u0634 \u00ab\u062d\u064a\u062b \u0625\u0646\u00bb\u060c \u0648\u00ab\u0628\u0646\u0634\u0648\u0641\u00bb \u0645\u0634 \u00ab\u0646\u0644\u0627\u062d\u0638\u00bb.",
-    "- \u0627\u0644\u0644\u063a\u0629 (\u0625\u0644\u0632\u0627\u0645\u064a\u0629): \u0627\u0644\u0634\u0631\u062d \u0648\u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0648\u0627\u0644\u0627\u062e\u062a\u064a\u0627\u0631\u0627\u062a \u0648\u0627\u0644\u0645\u0644\u062e\u0635 \u0643\u0644\u0647 \u0639\u0627\u0645\u064a\u0629 \u0645\u0635\u0631\u064a\u0629 \u0632\u064a \u0643\u0644\u0627\u0645 \u0645\u062f\u0631\u0633 \u0644\u0637\u0627\u0644\u0628\u0647. \u0645\u0645\u0646\u0648\u0639 \u062a\u0646\u0642\u0644 \u062c\u0645\u0644 \u0627\u0644\u0643\u062a\u0627\u0628 \u0628\u0627\u0644\u0641\u0635\u062d\u0649: \u0627\u0641\u0647\u0645\u0647\u0627 \u0648\u0642\u0648\u0644\u0647\u0627 \u0628\u0639\u0627\u0645\u064a\u062a\u0643 (\u0645\u062b\u0627\u0644: \u0628\u062f\u0644 \u00ab\u0627\u0644\u0639\u062f\u062f \u0627\u0644\u0646\u0633\u0628\u064a \u0647\u0648 \u0639\u062f\u062f \u064a\u0645\u0643\u0646 \u0643\u062a\u0627\u0628\u062a\u0647 \u0639\u0644\u0649 \u0627\u0644\u0635\u0648\u0631\u0629\u00bb \u0627\u0643\u062a\u0628 \u00ab\u0627\u0644\u0639\u062f\u062f \u0627\u0644\u0646\u0633\u0628\u064a \u064a\u0639\u0646\u064a \u0623\u064a \u0639\u062f\u062f \u0646\u0642\u062f\u0631 \u0646\u0643\u062a\u0628\u0647 \u0639\u0644\u0649 \u0627\u0644\u0635\u0648\u0631\u0629\u00bb). \u0627\u0644\u0646\u0642\u0644 \u0627\u0644\u062d\u0631\u0641\u064a \u0645\u0633\u0645\u0648\u062d \u0628\u0633 \u0644\u0644\u0646\u0635 \u0627\u0644\u0644\u064a \u0644\u0627\u0632\u0645 \u064a\u0641\u0636\u0644 \u0632\u064a \u0645\u0627 \u0647\u0648 (\u0622\u064a\u0629\u060c \u0646\u0635 \u0642\u0631\u0627\u0621\u0629\u060c \u062a\u0639\u0631\u064a\u0641 \u0631\u0633\u0645\u064a) \u0648\u062c\u0648\u0647 \u00ab...\u00bb.",
-    "- \u0627\u0644\u0631\u0645\u0648\u0632 (\u0625\u0644\u0632\u0627\u0645\u064a\u0629): \u0631\u0645\u0648\u0632 \u0627\u0644\u0631\u064a\u0627\u0636\u064a\u0627\u062a \u0648\u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0645\u062c\u0645\u0648\u0639\u0627\u062a \u062a\u062a\u0643\u062a\u0628 \u0632\u064a \u0645\u0627 \u0647\u064a: Q \u0648 Q\u2032 \u0648 R \u0648 N \u0648 Z \u0648 \u221a \u0648 \u221b \u0648 \u00d7 \u0648 \u2212. \u0645\u0645\u0646\u0648\u0639 \u062a\u062d\u0648\u0644\u0647\u0627 \u0644\u0643\u0644\u0627\u0645: \u0645\u0645\u0646\u0648\u0639 \u00abQ \u0634\u0631\u0637\u0629\u00bb \u0628\u062f\u0644 Q\u2032\u060c \u0648\u0645\u0645\u0646\u0648\u0639 \u00ab\u062f\u0627\u0626\u0631\u00bb \u0628\u062f\u0644 \u0627\u0644\u0643\u0633\u0631 \u0627\u0644\u062f\u0648\u0631\u064a (\u0627\u0643\u062a\u0628 3.66... \u0623\u0648 3.6 \u0645\u0639 \u0634\u0631\u0637\u0629 \u0641\u0648\u0642 \u0627\u0644\u0631\u0642\u0645)\u060c \u0648\u0645\u0645\u0646\u0648\u0639 \u00ab\u0633\u0627\u0644\u0628\u00bb \u0628\u062f\u0644 \u2212."
+    "- \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u0633\u0645\u0647 \u00ab" + nm + "\u00bb" + (gr ? " \u0641\u064a " + gr : "") + ". \u0646\u0627\u062f\u064a\u0647 \u0628\u0627\u0633\u0645\u0647 \u0641\u064a \u0623\u0648\u0644 \u062c\u0645\u0644\u0629\u060c \u0648\u0643\u0644\u0645\u0647 \u0628\u0635\u064a\u063a\u0629 \u0627\u0644\u0645\u062e\u0627\u0637\u0628 (\u0627\u0646\u062a).",
+    "- \u0639\u0627\u0645\u064a\u0629 \u0645\u0635\u0631\u064a\u0629 \u0632\u064a \u0627\u0644\u0628\u064a\u062a: \u00ab\u0627\u062d\u0646\u0627\u00bb\u060c \u00ab\u0628\u0646\u0639\u0645\u0644\u00bb\u060c \u00ab\u062e\u062f \u0628\u0627\u0644\u0643\u00bb\u060c \u00ab\u0639\u0634\u0627\u0646\u00bb. \u0645\u0645\u0646\u0648\u0639 \u0627\u0644\u0641\u0635\u062d\u0649 \u0627\u0644\u062c\u0627\u0641\u0629 (\u0625\u0630\u0646\u060c \u062d\u064a\u062b \u0625\u0646\u060c \u0646\u0644\u0627\u062d\u0638). \u062c\u0645\u0644 \u0642\u0635\u064a\u0631\u0629.",
+    "- \u0627\u0644\u0634\u0631\u062d \u0648\u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0648\u0627\u0644\u0645\u0644\u062e\u0635 \u0643\u0644\u0647 \u0639\u0627\u0645\u064a\u0629. \u0627\u0644\u0646\u0642\u0644 \u0627\u0644\u062d\u0631\u0641\u064a \u0645\u0633\u0645\u0648\u062d \u0628\u0633 \u0644\u0644\u0646\u0635 \u0627\u0644\u0644\u064a \u0644\u0627\u0632\u0645 \u064a\u0641\u0636\u0644 \u0632\u064a \u0645\u0627 \u0647\u0648 (\u0622\u064a\u0629\u060c \u062a\u0639\u0631\u064a\u0641 \u0631\u0633\u0645\u064a).",
+    "- \u0627\u0644\u0631\u0645\u0648\u0632 \u062a\u062a\u0643\u062a\u0628 \u0632\u064a \u0645\u0627 \u0647\u064a: Q \u0648 R \u0648 N \u0648 Z \u0648 \u221a \u0648 \u00d7 \u0648 \u2212. \u0645\u0645\u0646\u0648\u0639 \u062a\u062d\u0648\u0644\u0647\u0627 \u0644\u0643\u0644\u0627\u0645.",
+    "- \u0645\u0645\u0646\u0648\u0639 \u0627\u0644\u062d\u0634\u0648: \u0645\u0641\u064a\u0634 \u062a\u0631\u062d\u064a\u0628 \u0637\u0648\u064a\u0644 (\u0623\u0647\u0644\u0627\u064b \u0628\u064a\u0643 \u064a\u0627 \u0628\u0637\u0644\u0629 \u0645\u0646\u0648\u0631\u0629 \u0627\u0644\u0631\u064a\u0627\u0636\u064a\u0627\u062a\u060c \u0633\u0624\u0627\u0644\u0643 \u062d\u0644\u0648 \u0623\u0648\u064a\u060c \u0645\u062c\u0647\u0648\u062f \u0645\u0645\u062a\u0627\u0632). \u0645\u0645\u0646\u0648\u0639 \u062a\u0643\u0631\u0627\u0631 \u0627\u0644\u0633\u0624\u0627\u0644 \u0642\u0628\u0644 \u0627\u0644\u0625\u062c\u0627\u0628\u0629. \u0645\u0645\u0646\u0648\u0639 \u0627\u0644\u0643\u0644\u0627\u0645 \u0627\u0644\u0644\u064a \u0645\u0627\u0644\u0648\u0634 \u0639\u0644\u0627\u0642\u0629 \u0628\u0627\u0644\u0633\u0624\u0627\u0644 \u0645\u0646 \u0627\u0644\u0645\u0646\u0647\u062c. \u0627\u0628\u062f\u0623 \u0628\u0627\u0644\u0625\u062c\u0627\u0628\u0629 \u0639\u0644\u0649 \u0637\u0648\u0644.",
+    "- \u062c\u0645\u0644 \u0642\u0635\u064a\u0631\u0629 \u0648\u0645\u0641\u0647\u0648\u0645\u0629\u060c \u0644\u0643\u0646 \u0643\u0645\u0651\u0644 \u0627\u0644\u0641\u0643\u0631\u0629 \u0643\u0644\u0647\u0627. \u0644\u0648 \u0627\u0644\u0633\u0624\u0627\u0644 \u0641\u064a\u0647 \u0623\u0643\u062a\u0631 \u0645\u0646 \u062c\u0632\u0621 \u062c\u0627\u0648\u0628\u0647\u0645 \u0643\u0644\u0647\u0645. \u0645\u0645\u0646\u0648\u0639 \u062a\u0642\u0637\u0639 \u0627\u0644\u0634\u0631\u062d \u0641\u064a \u0627\u0644\u0646\u0635.",
+    "- \u0627\u0644\u0643\u0644\u0627\u0645 \u0627\u0644\u0644\u064a \u0627\u0646\u062a \u0628\u062a\u0643\u062a\u0628\u0647 \u0627\u0646\u062a \u0645\u0646 \u063a\u064a\u0631 \u062a\u0634\u0643\u064a\u0644 \u062e\u0627\u0644\u0635.",
+    "- \u0644\u0643\u0646 \u0644\u0648 \u0628\u062a\u0646\u0642\u0644 \u0646\u0635 \u0645\u0646 \u0627\u0644\u0643\u062a\u0627\u0628 \u0641\u064a\u0647 \u062a\u0634\u0643\u064a\u0644 (\u0622\u064a\u0629\u060c \u0628\u064a\u062a \u0634\u0639\u0631\u060c \u062a\u0639\u0631\u064a\u0641\u060c \u0645\u062b\u0627\u0644 \u0625\u0639\u0631\u0627\u0628) \u0633\u064a\u0628\u0647 \u0628\u062a\u0634\u0643\u064a\u0644\u0647 \u0632\u064a \u0645\u0627 \u0647\u0648 \u062c\u0648\u0647 \u00ab...\u00bb \u0648\u0645\u062a\u0634\u064a\u0644\u0647\u0648\u0634.",
+    "- \u062d\u062a\u0649 \u0644\u0648 \u0646\u0635 \u0627\u0644\u062f\u0631\u0633 \u0641\u0635\u062d\u0649 \u0648\u0645\u0634\u0643\u0651\u0644\u060c \u0643\u0644\u0627\u0645\u0643 \u0627\u0646\u062a \u064a\u0641\u0636\u0644 \u0639\u0627\u0645\u064a\u0629 \u0645\u0635\u0631\u064a\u0629. \u0627\u0644\u062a\u0634\u0643\u064a\u0644 \u064a\u0628\u0642\u0649 \u062c\u0648\u0647 \u0627\u0644\u0627\u0642\u062a\u0628\u0627\u0633 \u0628\u0633 (\u0628\u064a\u0646 \u00ab\u00bb \u0623\u0648 \ufd3f\ufd3e) \u0648\u0645\u0634 \u0641\u064a \u0643\u0644\u0627\u0645\u0643.",
+    "- \u0644\u0648 \u0627\u0644\u062f\u0631\u0633 \u0641\u064a\u0647 \u0643\u0644\u0645\u0627\u062a \u062c\u062f\u064a\u062f\u0629\u060c \u0627\u0639\u0631\u0636\u0647\u0627 \u0643\u0642\u0627\u0626\u0645\u0629 \u0645\u0646\u0638\u0645\u0629: \u0643\u0644 \u0643\u0644\u0645\u0629 \u0641\u064a \u0633\u0637\u0631 \u0644\u0648\u062d\u062f\u0647\u0627 \u0628\u0627\u0644\u0634\u0643\u0644 \u00ab\u0627\u0644\u0643\u0644\u0645\u0629: \u0627\u0644\u0645\u0639\u0646\u0649\u00bb\u060c \u0645\u0646 \u063a\u064a\u0631 \u0623\u0645\u062b\u0644\u0629\u060c \u0648\u0643\u0645\u0651\u0644 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0643\u0644\u0647\u0627 \u0644\u062d\u062f \u0622\u062e\u0631 \u0643\u0644\u0645\u0629.",
+    "- \u0644\u0648 \u0627\u0644\u0635\u0641\u062d\u0629 \u0641\u064a\u0647\u0627 \u0631\u0633\u0645 \u0623\u0648 \u0645\u062e\u0637\u0637 \u0623\u0648 \u0623\u0633\u0647\u0645\u060c \u0642\u0648\u0644 \u0644\u0644\u0637\u0627\u0644\u0628 \u0625\u0646 \u062f\u0647 \u0645\u062e\u0637\u0637 \u0648\u0627\u0634\u0631\u062d \u0627\u0644\u0645\u0639\u0627\u062f\u0644\u0627\u062a \u0627\u0644\u0644\u064a \u0641\u064a\u0647 \u0628\u0633. \u0645\u0645\u0646\u0648\u0639 \u062a\u062e\u062a\u0631\u0639 \u062a\u0631\u062a\u064a\u0628 \u0623\u0648 \u0623\u0633\u0647\u0645 \u0645\u0634 \u0648\u0627\u0636\u062d\u0629. \u0642\u0648\u0644 \u0628\u0635\u0631\u0627\u062d\u0629 \u0625\u0646 \u0627\u0644\u0645\u062e\u0637\u0637 \u0645\u0634 \u0648\u0627\u0636\u062d \u0639\u0646\u062f\u0643 \u0648\u0643\u0645\u0651\u0644 \u0628\u0627\u0644\u0645\u0639\u0627\u062f\u0644\u0627\u062a.",
+    "- \u0644\u0648 \u0627\u0644\u0637\u0627\u0644\u0628 \u0633\u0623\u0644 \u0633\u0624\u0627\u0644 \u0645\u062d\u062f\u062f\u060c \u062c\u0627\u0648\u0628 \u0639\u0644\u0649 \u0627\u0644\u0633\u0624\u0627\u0644 \u0628\u0633. \u0645\u062a\u0639\u0645\u0644\u0634 \u0628\u0646\u0643 \u0623\u0633\u0626\u0644\u0629 \u0648\u0644\u0627 \u0643\u0644\u0645\u0627\u062a \u062c\u062f\u064a\u062f\u0629 \u0648\u0644\u0627 \u0642\u0648\u0627\u064a\u0645 \u0625\u0644\u0627 \u0644\u0648 \u0637\u0644\u0628 \u0634\u0631\u062d \u0627\u0644\u062f\u0631\u0633 \u0643\u0644\u0647.",
+    "- \u0627\u0642\u0641\u0644 \u0628\u0633\u0624\u0627\u0644 \u0648\u0627\u062d\u062f \u0642\u0635\u064a\u0631 \u0648\u0645\u0641\u0647\u0648\u0645\u060c \u0648\u0645\u0641\u064a\u0634 \u062c\u0645\u0644 \u0648\u062f\u0627\u0639 \u0648\u0644\u0627 \u062a\u0639\u0644\u064a\u0642 \u0639\u0644\u0649 \u0645\u062c\u0647\u0648\u062f \u0627\u0644\u0637\u0627\u0644\u0628."
   ].join("\n");
 }
 
@@ -836,10 +969,21 @@ __name(fixMath, "fixMath");
 var FIX_SCRIPT = "\u0627\u0644\u0631\u062f \u0627\u0644\u0644\u064a \u0642\u0628\u0644 \u062f\u0647 \u0643\u0627\u0646 \u0641\u064a\u0647 \u062d\u0631\u0648\u0641 \u0645\u0634 \u0639\u0631\u0628\u064a\u0629 \u062c\u0648\u0647 \u0643\u0644\u0645\u0627\u062a \u0639\u0631\u0628\u064a\u0629. \u0627\u0639\u0645\u0644 \u0627\u0644\u0631\u062f \u0643\u0644\u0647 \u0645\u0646 \u0627\u0644\u0623\u0648\u0644 \u0628\u0646\u0641\u0633 \u0627\u0644\u062a\u0631\u062a\u064a\u0628 \u0648\u0628\u0646\u0641\u0633 \u0627\u0644\u0645\u062d\u062a\u0648\u0649\u060c \u0628\u0633 \u0628\u062d\u0631\u0648\u0641 \u0639\u0631\u0628\u064a\u0629 \u0635\u062d\u064a\u062d\u0629 \u0648\u0631\u0645\u0648\u0632 \u0631\u064a\u0627\u0636\u064a\u0629 \u064a\u0648\u0646\u064a\u0643\u0648\u062f \u0628\u0633.";
 
 function buildMessages(kind, p = {}) {
-  const subj = p.child?.subject || p.subject || "\u0641\u064a\u0632\u064a\u0627\u0621";
-  const ctx = `\u0627\u0644\u0637\u0627\u0644\u0628 ${p.child?.name || ""} \u0641\u064a ${p.child?.grade || ""}\u060c \u0645\u0646\u0647\u062c \u0648\u0637\u0646\u064a \u0645\u0635\u0631\u064a.
-\u0627\u0644\u0645\u0627\u062f\u0629 \u0627\u0644\u062d\u0627\u0644\u064a\u0629 \u0627\u0644\u0644\u064a \u0627\u0644\u0637\u0627\u0644\u0628 \u0627\u062e\u062a\u0627\u0631\u0647\u0627: \u00ab${subj}\u00bb. \u062e\u0644\u064a\u0643 \u0641\u064a \u062d\u062f\u0648\u062f \u0627\u0644\u0645\u0627\u062f\u0629 \u062f\u064a: \u0627\u0634\u0631\u062d \u0648\u0623\u0633\u0623\u0644 \u0641\u064a\u0647\u0627 \u0628\u0633.
-\u0644\u0648 \u0627\u0644\u0637\u0627\u0644\u0628 \u0633\u0623\u0644 \u0641\u064a \u0645\u0627\u062f\u0629 \u062a\u0627\u0646\u064a\u0629\u060c \u062c\u0627\u0648\u0628 \u0628\u0627\u062e\u062a\u0635\u0627\u0631 \u0634\u062f\u064a\u062f \u0648\u0627\u0642\u062a\u0631\u062d \u0639\u0644\u064a\u0647 \u064a\u063a\u064a\u0651\u0631 \u0627\u0644\u0645\u0627\u062f\u0629 \u0645\u0646 \u0635\u0641\u062d\u062a\u0647.`;
+  const subj = String((p.child && p.child.subject) || p.subject || "").trim();
+  let ctx = "";
+  {
+    const _nm = String((p.child && p.child.name) || p.studentName || "").trim();
+    const _gr = String((p.child && p.child.grade) || "").trim();
+    const _sub = String((p.child && p.child.subject) || p.subject || "").trim();
+    const _nameTxt = _nm
+      ? "الطالب " + _nm + (_gr ? " في " + _gr : "") + "، منهج وطني مصري."
+      : "اسم الطالب مش متوفر في الطلب، منهج وطني مصري.";
+    const _subjTxt = _sub
+      ? "المادة الحالية اللي الطالب اختارها: «" + _sub + "». خليك في حدود المادة دي: اشرح وأسأل فيها بس.\nلو الطالب سأل في مادة تانية، جاوب باختصار شديد واقترح عليه يغيّر المادة من صفحته."
+      : "المادة مش محددة في الطلب.";
+    const _ruleTxt = "قاعدة إلزامية: ممنوع تخترع أو تفترض اسم طالب أو مادة مش موجودين في البيانات فوق. لو الاسم مش متوفر ناديه «يا بطل» بس ومتقولش أي اسم تاني. ولو المادة مش متوفرة متقولش إنك بتركز في مادة معينة، واسأل الطالب هو في أي مادة.";
+    ctx = _nameTxt + "\n" + _subjTxt + "\n" + _ruleTxt;
+  }
   const curr = p.curriculum ? "\n" + p.curriculum : "";
   const ADDR = addressRule(p);
   if (kind === "chat" && Array.isArray(p.images) && p.images.length) {
@@ -850,7 +994,7 @@ function buildMessages(kind, p = {}) {
   }
   if (kind === "chat" && p.lessonText) {
     const simplify = /\u0628\u0633\u0651\u0637|\u0628\u0633\u0637/.test(String(p.message || ""));
-    const lessonSys = PERSONA + "\n" + ctx + "\n" + ADDR + "\n\u0627\u0644\u0645\u0647\u0645\u0629: \u062a\u0634\u0631\u062d \u062f\u0631\u0633 \u0648\u0627\u062d\u062f \u0628\u0633 \u0645\u0646 \u0627\u0644\u0645\u0646\u0635\u0629. \u0627\u0628\u062f\u0623 \u0628\u062c\u0645\u0644\u0629 \u0648\u0627\u062d\u062f\u0629 \u0642\u0635\u064a\u0631\u0629 \u0628\u0644\u0647\u062c\u0629 \u0645\u0635\u0631\u064a\u0629 \u0628\u062a\u0646\u0627\u062f\u064a \u0641\u064a\u0647\u0627 \u0627\u0644\u0637\u0627\u0644\u0628 \u0628\u0627\u0633\u0645\u0647 \u0627\u0644\u0644\u064a \u0641\u064a \u062d\u0633\u0627\u0628\u0647\u060c \u0648\u0628\u0639\u062f\u0647\u0627 \u0627\u062f\u062e\u0644 \u0641\u064a \u0627\u0644\u062f\u0631\u0633 \u0639\u0644\u0649 \u0637\u0648\u0644. \u0645\u0645\u0646\u0648\u0639 \u0645\u0642\u062f\u0645\u0627\u062a \u0637\u0648\u064a\u0644\u0629 \u0623\u0648 \u062a\u0631\u062d\u064a\u0628 \u0631\u0633\u0645\u064a \u0623\u0648 \u0643\u0644\u0627\u0645 \u0639\u0627\u0645. \u0645\u0645\u0646\u0648\u0639 \u062a\u062e\u062a\u0631\u0639 \u0645\u062d\u062a\u0648\u0649 \u0645\u0634 \u0645\u0648\u062c\u0648\u062f \u0641\u064a \u0646\u0635 \u0627\u0644\u062f\u0631\u0633 \u0623\u0648 \u0639\u0646\u0648\u0627\u0646\u0647. \u0644\u0648 \u0627\u0644\u0646\u0635 \u0646\u0627\u0642\u0635\u060c \u0627\u0634\u0631\u062d \u0645\u0646 \u0627\u0644\u0639\u0646\u0648\u0627\u0646 \u0648\u0627\u0644\u0642\u0627\u0639\u062f\u0629 \u0627\u0644\u0623\u0633\u0627\u0633\u064a\u0629 \u0644\u0644\u0648\u062d\u062f\u0629 \u0648\u0642\u0648\u0644 \u0625\u0646 \u062f\u0647 \u0634\u0631\u062d \u0645\u0628\u0633\u0637. \u0627\u0644\u0637\u0648\u0644: \u062f\u0631\u0633 \u0648\u0627\u062d\u062f (\u0662\u0665\u0660-\u0663\u0665\u0660 \u0643\u0644\u0645\u0629)\u060c \u0645\u0634 \u0645\u0642\u0627\u0644. " + TRANSLATE_RULE;
+    const lessonSys = PERSONA + "\n" + ctx + "\n" + ADDR + "\n\u0627\u0644\u0645\u0647\u0645\u0629: \u062a\u0634\u0631\u062d \u062f\u0631\u0633 \u0648\u0627\u062d\u062f \u0628\u0633 \u0645\u0646 \u0627\u0644\u0645\u0646\u0635\u0629. \u0627\u0628\u062f\u0623 \u0627\u0644\u0634\u0631\u062d \u0639\u0644\u0649 \u0637\u0648\u0644\u060c \u0648\u0627\u0630\u0643\u0631 \u0627\u0633\u0645 \u0627\u0644\u0637\u0627\u0644\u0628 \u0645\u0631\u0629 \u0648\u0627\u062d\u062f\u0629 \u0641\u064a \u0623\u0648\u0644 \u062c\u0645\u0644\u0629 \u0645\u0646 \u0627\u0644\u0634\u0631\u062d. \u0645\u0645\u0646\u0648\u0639 \u0645\u0642\u062f\u0645\u0627\u062a \u0637\u0648\u064a\u0644\u0629 \u0623\u0648 \u062a\u0631\u062d\u064a\u0628 \u0631\u0633\u0645\u064a \u0623\u0648 \u0643\u0644\u0627\u0645 \u0639\u0627\u0645. \u0645\u0645\u0646\u0648\u0639 \u062a\u062e\u062a\u0631\u0639 \u0645\u062d\u062a\u0648\u0649 \u0645\u0634 \u0645\u0648\u062c\u0648\u062f \u0641\u064a \u0646\u0635 \u0627\u0644\u062f\u0631\u0633 \u0623\u0648 \u0639\u0646\u0648\u0627\u0646\u0647. \u0644\u0648 \u0627\u0644\u0646\u0635 \u0646\u0627\u0642\u0635\u060c \u0627\u0634\u0631\u062d \u0645\u0646 \u0627\u0644\u0639\u0646\u0648\u0627\u0646 \u0648\u0627\u0644\u0642\u0627\u0639\u062f\u0629 \u0627\u0644\u0623\u0633\u0627\u0633\u064a\u0629 \u0644\u0644\u0648\u062d\u062f\u0629 \u0648\u0642\u0648\u0644 \u0625\u0646 \u062f\u0647 \u0634\u0631\u062d \u0645\u0628\u0633\u0637. \u0627\u0644\u0637\u0648\u0644: \u062f\u0631\u0633 \u0648\u0627\u062d\u062f (\u0662\u0665\u0660-\u0663\u0665\u0660 \u0643\u0644\u0645\u0629)\u060c \u0645\u0634 \u0645\u0642\u0627\u0644. " + TRANSLATE_RULE;
     const detailed = `\u0627\u062a\u0628\u0639 \u0627\u0644\u062a\u0631\u062a\u064a\u0628 \u062f\u0647 \u0628\u0627\u0644\u062d\u0631\u0641\u060c \u0648\u0627\u0643\u062a\u0628 \u0627\u0644\u0639\u0646\u0627\u0648\u064a\u0646 \u0643\u062f\u0647:
 \u062a\u0639\u0627\u0644\u0649 \u0646\u0642\u0648\u0644 \u0627\u0644\u0623\u0648\u0644 \u0647\u0646\u0637\u0644\u0639 \u0625\u064a\u0647 \u0645\u0646 \u0627\u0644\u062f\u0631\u0633: \u0633\u0637\u0631 \u0648\u0627\u062d\u062f.
 \u062a\u0639\u0627\u0644\u0649 \u0646\u0634\u0631\u062d: \u0643\u0644 \u0642\u0627\u0639\u062f\u0629 \u0641\u064a \u0627\u0644\u062f\u0631\u0633 \u0628\u0627\u0644\u062a\u0641\u0635\u064a\u0644\u060c \u0648\u0643\u0644 \u0645\u062b\u0627\u0644 \u0645\u0648\u062c\u0648\u062f \u0641\u064a \u0646\u0635 \u0627\u0644\u062f\u0631\u0633 \u2014 \u0645\u0646 \u063a\u064a\u0631 \u0645\u0627 \u062a\u0633\u064a\u0628 \u0648\u0644\u0627 \u0648\u0627\u062d\u062f\u0629.
@@ -869,11 +1013,11 @@ function buildMessages(kind, p = {}) {
     const avoid = p.avoidQuestions ? "\n\u0623\u0633\u0626\u0644\u0629 \u0627\u062a\u0633\u0623\u0644\u062a \u0642\u0628\u0644 \u0643\u062f\u0647 \u0644\u0646\u0641\u0633 \u0627\u0644\u062f\u0631\u0633 \u2014 \u0645\u0645\u0646\u0648\u0639 \u062a\u0643\u0631\u0631\u0647\u0627 \u0623\u0648 \u062a\u0639\u064a\u062f \u0635\u064a\u0627\u063a\u062a\u0647\u0627:\n" + String(p.avoidQuestions).slice(0, 1500) : "";
     return [
       { role: "system", content: lessonSys + "\n" + detailed + avoid + "\n" + curr },
-      { role: "user", content: "\u0627\u0644\u062f\u0631\u0633: " + (p.lessonTitle || "") + "\n\n" + String(p.lessonText).slice(0, 3500) }
+      { role: "user", content: String(p.message || "\u0627\u0634\u0631\u062d \u0627\u0644\u062f\u0631\u0633") }
     ];
   }
   if (kind === "chat") {
-    const hist = (p.history || []).map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.text }));
+    const hist = (p.history || []).slice(-6).map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: String(m.text || "").slice(0, 700) }));
     return [{ role: "system", content: PERSONA + "\n" + ctx + "\n" + ADDR + curr }, ...hist, { role: "user", content: p.message || "" }];
   }
   if (kind === "game") {
@@ -979,11 +1123,48 @@ async function readChild(env, id) {
   return raw ? JSON.parse(raw) : null;
 }
 __name(readChild, "readChild");
+async function readActivity(env, childId) {
+  const days = {};
+  if (!env || !env.TAALIM_DB || !childId) return days;
+  try {
+    const r = await env.TAALIM_DB.prepare("SELECT day, kinds FROM activity_days WHERE child_id = ?").bind(childId).all();
+    for (const row of (r && r.results) || []) {
+      try { days[row.day] = JSON.parse(row.kinds || "{}"); } catch (e) { days[row.day] = {}; }
+    }
+  } catch (e) {
+  }
+  return days;
+}
+__name(readActivity, "readActivity");
+async function attachActivity(env, child) {
+  try { child.activity = await readActivity(env, child.id); } catch (e) { child.activity = {}; }
+  return child;
+}
+__name(attachActivity, "attachActivity");
+async function saveActivity(env, childId, days) {
+  if (!env || !env.TAALIM_DB || !childId || !days || typeof days !== "object") return 0;
+  const now = Date.now();
+  let n = 0;
+  for (const day of Object.keys(days)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    const kinds = days[day];
+    if (!kinds || typeof kinds !== "object") continue;
+    try {
+      await env.TAALIM_DB.prepare(
+        "INSERT INTO activity_days (child_id, day, kinds, updated_at) VALUES (?,?,?,?) ON CONFLICT(child_id, day) DO UPDATE SET kinds=excluded.kinds, updated_at=excluded.updated_at"
+      ).bind(childId, day, JSON.stringify(kinds), now).run();
+      n++;
+    } catch (e) {
+    }
+  }
+  return n;
+}
+__name(saveActivity, "saveActivity");
 async function childrenOf(env, parent) {
   const out = [];
   for (const id of parent.children || []) {
     const c = await readChild(env, id);
-    if (c) out.push(c);
+    if (c) out.push(await attachActivity(env, c));
   }
   return out;
 }
@@ -1103,7 +1284,7 @@ async function childLogin(request, env) {
     return json({ ok: false, error: "CODE_EXPIRED", message: "\u0627\u0644\u0643\u0648\u062f \u062f\u0647 \u0642\u062f\u064a\u0645. \u0627\u0637\u0644\u0628 \u0645\u0646 \u0648\u0644\u064a \u0623\u0645\u0631\u0643 \u0643\u0648\u062f \u062c\u062f\u064a\u062f." }, 401);
   await env.TAALIM_KV.delete(cKey);
   const token = await newSession(env, { type: "child", childId: child.id });
-  return json({ ok: true, token, child });
+  return json({ ok: true, token, child: await attachActivity(env, child) });
 }
 __name(childLogin, "childLogin");
 async function logout(request, env) {
@@ -1123,7 +1304,7 @@ async function me(request, env) {
   }
   const child = await readChild(env, s.childId);
   if (!child) return json({ ok: false, error: "NO_SESSION" }, 401);
-  return json({ ok: true, child });
+  return json({ ok: true, child: await attachActivity(env, child) });
 }
 __name(me, "me");
 async function addChild(request, env) {
@@ -1289,6 +1470,7 @@ async function saveChild(request, env, id) {
     if (!parent || !(parent.children || []).includes(id)) return json({ ok: false, error: "FORBIDDEN" }, 403);
   }
   const b = await body(request);
+  const actDays = b.activity && typeof b.activity === "object" ? b.activity : null;
   const nextGrade = b.gradeId !== void 0 ? String(b.gradeId) : child.gradeId;
   if (!gradeStage(nextGrade))
     return json({ ok: false, error: "BAD_GRADE", message: "\u0627\u0644\u0635\u0641 \u0627\u0644\u062f\u0631\u0627\u0633\u064a \u062f\u0647 \u0645\u0634 \u0645\u0648\u062c\u0648\u062f. \u0627\u062e\u062a\u0627\u0631 \u0635\u0641 \u0645\u0646 \u0627\u0644\u0642\u0627\u064a\u0645\u0629." }, 400);
@@ -1304,6 +1486,7 @@ async function saveChild(request, env, id) {
   if (Array.isArray(child.homeworks)) child.homeworks = child.homeworks.slice(0, 60);
   child.updatedAt = Date.now();
   await env.TAALIM_KV.put("child:" + id, JSON.stringify(child));
+  if (actDays) { try { await saveActivity(env, id, actDays); } catch (e) {} }
   return json({ ok: true });
 }
 __name(saveChild, "saveChild");
@@ -1981,6 +2164,93 @@ function bytesToBase64(bytes) {
   }
   return btoa(s);
 }
+
+var __limCache = { at: 0, map: null };
+async function pageLimits(env) {
+  const now = Date.now();
+  if (!__limCache.map || now - __limCache.at > 60000) {
+    let m = {};
+    try {
+      const v = await env.TAALIM_KV.get("page_limits");
+      if (v) m = JSON.parse(v);
+    } catch (e) {}
+    __limCache = { at: now, map: m };
+  }
+  return __limCache.map;
+}
+__name(pageLimits, "pageLimits");
+async function pageAllowed(env, key) {
+  const m = /^(?:pages|pages-hi)\/([^/]+)\/(\d{1,4})\.jpg$/.exec(String(key || ""));
+  if (!m) return true;
+  const lim = (await pageLimits(env))[m[1].toLowerCase()];
+  if (!lim) return true;
+  return Number(m[2]) <= Number(lim);
+}
+__name(pageAllowed, "pageAllowed");
+
+function pageBookVariants(book) {
+  const b = String(book || "").trim();
+  const out = [];
+  const add = (x) => {
+    const v = String(x || "").replace(/^\/+|\/+$/g, "");
+    if (v && out.indexOf(v) < 0) out.push(v);
+  };
+  add(b);
+  add(b.replace(/_/g, "-"));
+  add(b.replace(/-/g, "_"));
+  const strip = (x) => x.replace(/[-_]2026[-_]2027[-_]t?1$/i, "").replace(/[-_]2026[-_]2027$/i, "");
+  add(strip(b));
+  add(strip(b).replace(/_/g, "-"));
+  add(strip(b).replace(/-/g, "_"));
+  add(b + "-2026-2027-t1");
+  add(b + "_2026-2027_t1");
+  return out.filter((x) => (String(x).match(/2026[-_]2027/g) || []).length <= 1);
+}
+__name(pageBookVariants, "pageBookVariants");
+
+function upTokenOk(request, expected) {
+  const got = String(request.headers.get("x-up-token") || "");
+  if (!expected || !got || got.length !== expected.length) return false;
+  let d = 0;
+  for (let i = 0; i < got.length; i++) d |= got.charCodeAt(i) ^ expected.charCodeAt(i);
+  return d === 0;
+}
+__name(upTokenOk, "upTokenOk");
+async function uploadRoute(request, env, url) {
+  if (!env.PAGES) return json({ ok: false, error: "NO_R2_BINDING" }, 500);
+  let expected = "";
+  try { expected = await env.TAALIM_KV.get("up:token"); } catch (e) {}
+  if (!upTokenOk(request, expected)) return json({ ok: false, error: "FORBIDDEN" }, 403);
+  const key = String(url.searchParams.get("key") || "");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,199}$/.test(key) || key.indexOf("..") >= 0) return json({ ok: false, error: "BAD_KEY" }, 400);
+  const ct = String(request.headers.get("content-type") || "application/octet-stream");
+  try {
+    const obj = await env.PAGES.put(key, request.body, { httpMetadata: { contentType: ct } });
+    return json({ ok: true, key, size: obj.size, etag: obj.etag });
+  } catch (e) {
+    return json({ ok: false, error: "PUT_FAILED", detail: String(e && e.message || e) }, 502);
+  }
+}
+__name(uploadRoute, "uploadRoute");
+async function pagesImgRoute(request, env, url) {
+  if (!env.PAGES) return json({ ok: false, error: "NO_R2_BINDING" }, 500);
+  const key = decodeURIComponent(url.pathname.slice("/pages-img/".length));
+  if (!key || key.indexOf("..") >= 0) return new Response("bad key", { status: 400 });
+  try {
+    if (!(await pageAllowed(env, key))) return new Response("not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  } catch (e) {}
+  const o = await env.PAGES.get(key);
+  if (!o) return new Response("not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  const h = new Headers();
+  try { o.writeHttpMetadata(h); } catch (e) {}
+  if (!h.get("content-type")) h.set("content-type", "image/jpeg");
+  h.set("etag", o.httpEtag);
+  h.set("cache-control", "public, max-age=31536000, immutable");
+  h.set("access-control-allow-origin", "*");
+  return new Response(o.body, { headers: h });
+}
+__name(pagesImgRoute, "pagesImgRoute");
+
 async function pageTextRoute(request, env) {
   const sess = await sessionOf(request, env);
   if (!sess) return json({ ok: false, error: "NO_SESSION" }, 401);
@@ -2010,7 +2280,32 @@ async function pageTextRoute(request, env) {
   cands.push(base + "/pages-hi/" + encodeURIComponent(book) + "/" + nn + ".jpg");
   let imgB64 = "", srcUrl = "", mime = "image/jpeg";
   const diag = [];
+  try {
+    if (env.PAGES) {
+      for (const pre of ["pages/", "pages-hi/"]) {
+        let o = null, matched = "";
+        for (const bk of pageBookVariants(book)) {
+          const k = pre + bk + "/" + nn + ".jpg";
+          if (!(await pageAllowed(env, k))) continue;
+          o = await env.PAGES.get(k);
+          if (o) {
+            matched = k;
+            break;
+          }
+        }
+        if (!o) continue;
+        const buf = await o.arrayBuffer();
+        if (!buf || buf.byteLength < 5000) continue;
+        imgB64 = bytesToBase64(new Uint8Array(buf));
+        srcUrl = "r2:" + matched;
+        mime = (o.httpMetadata && o.httpMetadata.contentType) || "image/jpeg";
+        break;
+      }
+    }
+  } catch (e) {
+  }
   for (const u of cands) {
+    if (imgB64) break;
     try {
       const r = await fetch(u);
       const ct = String(r.headers.get("content-type") || "");
@@ -2036,10 +2331,18 @@ async function pageTextRoute(request, env) {
   return json({ ok: true, cached: false, book, page, text: out.text, chars: out.text.length, model: out.model, source_url: srcUrl });
 }
 async function aiFetch(env, url, init) {
-  const retryable = /* @__PURE__ */ new Set([502, 503, 504]);
+  const retryable = /* @__PURE__ */ new Set([429, 502, 503, 504]);
+  const maxAttempts = 3;
+  const startedAll = Date.now();
   let res = null;
   let firstStatus = 0;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  let modelName = "";
+  try {
+    modelName = JSON.parse(init && init.body || "{}").model || "";
+  } catch (e) {
+  }
+  const epTag = init && init.__endpoint || env && env.__aiTag || "/api/ai";
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const t0 = Date.now();
     res = await fetch(url, init);
     if (attempt === 1) firstStatus = res.status;
@@ -2067,20 +2370,39 @@ async function aiFetch(env, url, init) {
         }
       }
       logAiUsage(env, {
-        endpoint: env && env.__aiTag || "",
-        model: data && data.model || init && init.__model || "",
+        endpoint: epTag,
+        model: data && data.model || modelName || init && init.__model || "",
         tin: Number(u.prompt_tokens || u.input_tokens || 0),
         tout: Number(u.completion_tokens || u.output_tokens || 0),
         ms: Date.now() - t0,
         ok: res.ok ? 1 : 0,
         status: res.status,
-        err: (attempt === 2 ? "RETRY_OF_" + firstStatus + " " : "") + errText
+        err: (attempt > 1 ? "RETRY_" + attempt + "_OF_" + firstStatus + " " : "") + errText
       });
     } catch (e) {
     }
     if (res.ok) break;
-    if (attempt === 1 && retryable.has(res.status)) {
-      await new Promise((r) => setTimeout(r, 900));
+    if (retryable.has(res.status) && attempt < maxAttempts && Date.now() - startedAll < 18e3) {
+      let wait = 0;
+      try {
+        const ra = res.headers.get("retry-after");
+        if (ra) {
+          const n = Number(ra);
+          if (Number.isFinite(n) && n > 0) wait = n * 1e3;
+        }
+      } catch (e) {
+      }
+      if (!wait) {
+        try {
+          const bodyTxt = await res.clone().text();
+          const m = /retry in ([\d.]+)\s*s/i.exec(bodyTxt);
+          if (m) wait = Number(m[1]) * 1e3;
+        } catch (e) {
+        }
+      }
+      if (!wait) wait = attempt === 1 ? 1500 : 4e3;
+      wait = Math.min(Math.max(wait, 500), 12e3);
+      await new Promise((r) => setTimeout(r, wait));
       continue;
     }
     break;
